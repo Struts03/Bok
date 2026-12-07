@@ -1,4 +1,4 @@
-// Bok: konsultens arbetsyta. Ingen byggsteg, bara moduler i webbläsaren.
+// Bok: konsultens arbetsyta och kundens sida. Inget byggsteg, bara moduler i webbläsaren.
 import * as pdfjs from '/vendor/pdf.mjs';
 pdfjs.GlobalWorkerOptions.workerSrc = '/vendor/pdf.worker.mjs';
 
@@ -37,22 +37,25 @@ function toast(msg, action) {
 const fail = (e) => toast(e.message || String(e));
 
 /** Litet formulär i en dialog. Ger värdena eller null. */
-function ask({ title, text, fields = [], ok = 'OK', danger = false }) {
+function ask({ title, text, fields = [], ok = 'OK', danger = false, body, cancel = 'Avbryt' }) {
   return new Promise((resolve) => {
     const ov = $('#dlg');
     $('#dlgb').innerHTML = val(h`<form class="stack3" id="dlgf">
       <h2>${title}</h2>${text ? h`<p class="mut small" style="margin:0">${text}</p>` : ''}
       ${fields.map((f) => h`<label class="f">${f.label}${f.options
         ? h`<select class="in" name="${f.name}">${f.options.map((o) => h`<option value="${o[0]}" ${o[0] === f.value ? new Raw('selected') : ''}>${o[1]}</option>`)}</select>`
-        : h`<input class="in" name="${f.name}" value="${f.value ?? ''}" ${f.required ? new Raw('required') : ''} inputmode="${f.inputmode ?? 'text'}">`}</label>`)}
-      <div class="acts" style="justify-content:flex-end"><button type="button" class="btn" data-x>Avbryt</button><button class="btn ${danger ? 'danger' : 'pri'}">${ok}</button></div></form>`);
+        : f.textarea ? h`<textarea class="in" name="${f.name}" rows="4" ${f.required ? new Raw('required') : ''}>${f.value ?? ''}</textarea>`
+        : h`<input class="in" name="${f.name}" value="${f.value ?? ''}" ${f.required ? new Raw('required') : ''} inputmode="${f.inputmode ?? 'text'}" type="${f.type ?? 'text'}">`}</label>`)}
+      ${body ?? ''}
+      <div class="acts" style="justify-content:flex-end">${cancel ? h`<button type="button" class="btn" data-x>${cancel}</button>` : ''}<button class="btn ${danger ? 'danger' : 'pri'}">${ok}</button></div></form>`);
     ov.classList.add('on');
     const close = (v) => { ov.classList.remove('on'); document.removeEventListener('keydown', onKey); resolve(v); };
     const onKey = (e) => { if (e.key === 'Escape') close(null); };
     document.addEventListener('keydown', onKey);
-    $('#dlgb [data-x]').onclick = () => close(null);
+    const x = $('#dlgb [data-x]');
+    if (x) x.onclick = () => close(null);
     $('#dlgf').onsubmit = (e) => { e.preventDefault(); close(Object.fromEntries(new FormData(e.target))); };
-    ($('#dlgb input,#dlgb select') || $('#dlgb .pri'))?.focus();
+    ($('#dlgb input,#dlgb select,#dlgb textarea') || $('#dlgb .pri'))?.focus();
   });
 }
 
@@ -92,33 +95,42 @@ const fmtField = (name, v, cur) => {
 };
 
 /* ---------- Tillstånd och routing ---------- */
-const S = { me: null, clients: [], sel: 0, view: null };
+const S = { me: null, clients: [], customerOf: [], sel: 0, view: null, timer: null };
 const go = (hash) => { if (location.hash === hash) route(); else location.hash = hash; };
 window.addEventListener('hashchange', route);
 const client = (id) => S.clients.find((c) => c.id === id);
 
 async function route() {
   const hash = location.hash || '#/';
+  clearTimeout(S.timer);
+  S.view = null;
   if (hash === '#/logga-in') return renderLogin();
+  let r;
+  if ((r = hash.match(/^#\/inbjudan\/([\w-]+)$/))) return renderInvite(r[1]);
   if (!S.me) {
-    try { const me = await api('GET', '/me'); S.me = me.user; S.clients = me.clients; } catch { return; }
+    try { await refreshMe(); } catch { return; }
   }
   const m = (re) => hash.match(re);
-  let r;
+  // En kund utan konsultroll hamnar alltid på sin egen sida.
+  if (!S.clients.length && S.customerOf.length && !hash.startsWith('#/kund')) return go(`#/kund/${S.customerOf[0].id}`);
   try {
-    if ((r = m(/^#\/k\/([\w-]+)\/f\/([\w-]+)$/))) await viewInvoice(r[1], r[2]);
+    if ((r = m(/^#\/kund(?:\/([\w-]+))?$/))) await viewCustomer(r[1] || S.customerOf[0]?.id);
+    else if ((r = m(/^#\/k\/([\w-]+)\/f\/([\w-]+)$/))) await viewInvoice(r[1], r[2]);
     else if ((r = m(/^#\/k\/([\w-]+)\/u\/([\w-]+)$/))) await viewDocument(r[1], r[2]);
     else if ((r = m(/^#\/k\/([\w-]+)\/underlag$/))) await viewDocuments(r[1]);
     else if ((r = m(/^#\/k\/([\w-]+)\/leverantorer$/))) await viewSuppliers(r[1]);
+    else if ((r = m(/^#\/k\/([\w-]+)\/kunder$/))) await viewCustomers(r[1]);
     else await viewQueue();
   } catch (e) {
-    if (e.message !== 'Inte inloggad') shell(h`<div class="card"><h2>Det gick inte att visa sidan</h2><p class="err">${e.message}</p></div>`);
+    if (e.message === 'Inte inloggad') return;
+    const box = h`<div class="card"><h2>Det gick inte att visa sidan</h2><p class="err">${e.message}</p></div>`;
+    if (S.clients.length) shell(box); else kshell(box);
   }
 }
 
 async function refreshMe() {
   const me = await api('GET', '/me');
-  S.me = me.user; S.clients = me.clients;
+  S.me = me.user; S.clients = me.clients; S.customerOf = me.customerOf || [];
 }
 
 function shell(content, active = location.hash) {
@@ -132,7 +144,7 @@ function shell(content, active = location.hash) {
       <div class="grp">Klienter</div>
       ${S.clients.map((c) => h`
         ${nl(`#/k/${c.id}/underlag`, c.name, c.open_invoices + c.open_documents ? h`<b>${c.open_invoices + c.open_documents}</b>` : '')}
-        ${active.startsWith(`#/k/${c.id}`) ? nl(`#/k/${c.id}/leverantorer`, h`<span class="mut" style="padding-left:10px">Leverantörer och regler</span>`) : ''}`)}
+        ${active.startsWith(`#/k/${c.id}`) ? h`${nl(`#/k/${c.id}/leverantorer`, h`<span class="mut" style="padding-left:10px">Leverantörer och regler</span>`)}${nl(`#/k/${c.id}/kunder`, h`<span class="mut" style="padding-left:10px">Kundens användare</span>`)}` : ''}`)}
       <div class="who"><span class="who-name">${S.me.name}<br></span><button class="back" data-act="logout">Logga ut</button></div>
     </nav>
     <main id="main" tabindex="-1">${content}</main></div>`);
@@ -182,14 +194,14 @@ async function viewQueue() {
         <td data-l="Klient" class="hideM mut">${x.client_name}</td>
         <td data-l="Faktura">${x.invoice_no}<div class="small mut">${x.invoice_date}</div></td>
         <td data-l="Belopp" class="num">${money(x.total_ore, x.currency)}</td>
-        <td data-l="Varför"><div class="reasons">${(x.reasons || []).slice(0, 3).map((c) => h`<span class="chip">${REASON[c] || c}</span>`)}${x.booking_state === 'needs_human' || x.booking_state === 'failed' ? h`<span class="chip">Bokningen misslyckades</span>` : ''}</div></td>
+        <td data-l="Varför"><div class="reasons">${(x.reasons || []).slice(0, 3).map((c) => h`<span class="chip">${REASON[c] || c}</span>`)}${x.booking_state === 'needs_human' || x.booking_state === 'failed' ? h`<span class="chip">Bokningen misslyckades</span>` : ''}${x.question_answered_at && x.status === 'awaiting_review' ? h`<span class="chip ans">Kunden har svarat</span>` : ''}</div></td>
         <td data-l="Status">${chip(STATUS[x.status] || [x.status, 'mut'])}</td></tr>`)}</tbody></table></div>
       <div class="hint"><span><kbd>J</kbd> <kbd>K</kbd> flytta</span><span><kbd>↵</kbd> öppna</span></div>`
       : h`<div class="card empty">Inga fakturor att granska. Det som är säkert har bokförts automatiskt.</div>`}
     ${q.documents.length ? h`<div class="sect"><h2>Underlag som behöver dig</h2><span class="small mut">Tolkningen var inte säker på vad det är</span></div>
       <div class="card scroll" style="padding:4px 8px"><table class="stack"><thead><tr><th>Fil</th><th class="hideM">Klient</th><th>Typ</th><th>Orsak</th></tr></thead>
       <tbody>${q.documents.map((d) => h`<tr class="row" data-href="#/k/${d.client_id}/u/${d.id}"><td data-l="Fil">${d.filename}<div class="small mut">${when(d.received_at)}</div></td>
-        <td data-l="Klient" class="hideM mut">${d.client_name}</td><td data-l="Typ">${DOCTYPE[d.doc_type] || '–'}</td><td data-l="Orsak" class="small">${d.extraction_note || ''}</td></tr>`)}</tbody></table></div>` : ''}
+        <td data-l="Klient" class="hideM mut">${d.client_name}</td><td data-l="Typ">${DOCTYPE[d.doc_type] || '–'}</td><td data-l="Orsak" class="small">${d.question_answered_at ? h`<span class="chip ans">Kunden har svarat</span> ` : d.question_id ? h`<span class="chip">Väntar på kund</span> ` : ''}${d.extraction_note || ''}</td></tr>`)}</tbody></table></div>` : ''}
   </div>`, '#/');
   document.querySelectorAll('tr[data-href]').forEach((tr) => (tr.onclick = () => go(tr.dataset.href)));
   S.view = { keys: (e) => {
@@ -284,6 +296,7 @@ async function viewInvoice(clientId, id) {
   const decidable = ['awaiting_review', 'awaiting_customer', 'blocked', 'extracted'].includes(inv.status);
   const booking = t.bookings[t.bookings.length - 1];
   const c = client(clientId);
+  const openQ = (t.questions || []).some((q) => !q.answered_at);
 
   shell(h`<div class="fadein">
     <button class="back" data-act="back">← Att göra</button>
@@ -309,9 +322,12 @@ async function viewInvoice(clientId, id) {
           ${reviewable ? h`<div class="acts" style="margin-top:14px">
             <label class="f" style="width:150px">Kostnadskonto<input class="in" id="acct" inputmode="numeric" placeholder="${lines[0]?.account ?? 't.ex. 6110'}"></label>
             <button class="btn pri" data-act="approve" style="align-self:end">Godkänn och bokför <kbd style="background:transparent;color:inherit">⌘↵</kbd></button>
+            <button class="btn" data-act="ask-customer" style="align-self:end">Fråga kunden</button>
             <button class="btn danger" data-act="reject" style="align-self:end">Avvisa</button></div>`
-          : decidable ? h`<div class="acts" style="margin-top:14px"><button class="btn danger" data-act="reject">Avvisa</button></div>` : ''}
+          : decidable ? h`<div class="acts" style="margin-top:14px">${openQ ? '' : h`<button class="btn" data-act="ask-customer">Fråga kunden</button>`}<button class="btn danger" data-act="reject">Avvisa</button></div>` : ''}
         </div>
+
+        ${questionsCard(t.questions, clientId)}
 
         ${booking ? h`<div class="card"><h2>Bokning i ${c?.ledger_connected ? 'Fortnox' : 'huvudboken'}</h2>
           <p style="margin:0">${booking.state === 'booked' ? h`Bokförd${booking.ledger_ref?.givenNumber ? h` som leverantörsfaktura ${booking.ledger_ref.givenNumber}` : ''}.` : h`Läge: ${booking.state}`}
@@ -344,6 +360,12 @@ async function viewInvoice(clientId, id) {
     if (!r) return;
     await api('POST', `/clients/${clientId}/invoices/${id}/reject`, { expectedVersion: inv.version, reason: r.reason });
     toast('Avvisad.'); await refreshMe(); go('#/');
+  }));
+  on('ask-customer', () => act('ask-customer', async () => {
+    const text = await askCustomerDialog(clientId, `faktura ${inv.invoice_no} från ${inv.supplier_name}`);
+    if (!text) return;
+    await api('POST', `/clients/${clientId}/questions`, { invoiceId: id, text, expectedVersion: inv.version });
+    toast('Frågan är skickad. Fakturan väntar på kunden.'); await refreshMe(); route();
   }));
   on('redecide', () => act('redecide', async () => {
     const r = await api('POST', `/clients/${clientId}/invoices/${id}/redecide`);
@@ -384,7 +406,7 @@ async function viewDocuments(clientId) {
   const d = await api('GET', `/clients/${clientId}/documents`);
   shell(h`<div class="fadein">
     <div class="top"><div><h1>${c.name}</h1><div class="sub">Org.nr ${c.orgnr} · ${c.ledger_connected ? 'Kopplad till Fortnox' : 'Inte kopplad till Fortnox'}</div></div>
-      <div class="tools">${!c.ledger_connected ? h`<a class="btn" href="/oauth/fortnox/start?clientId=${clientId}">Koppla Fortnox</a>` : ''}<a class="btn" href="#/k/${clientId}/leverantorer">Leverantörer och regler</a></div></div>
+      <div class="tools">${!c.ledger_connected ? h`<a class="btn" href="/oauth/fortnox/start?clientId=${clientId}">Koppla Fortnox</a>` : ''}<a class="btn" href="#/k/${clientId}/leverantorer">Leverantörer och regler</a><a class="btn" href="#/k/${clientId}/kunder">Kundens användare</a></div></div>
     <label class="drop" id="drop"><span class="big">+</span><b>Släpp fakturor här</b><span class="small mut">PDF eller bild. Allt tolkas direkt, och det som är säkert bokförs.</span>
       <input type="file" id="file" multiple accept="application/pdf,image/*" hidden></label>
     <div class="sect"><h2>Underlag</h2><span class="small mut">${d.items.length} senaste</span></div>
@@ -437,11 +459,18 @@ async function viewDocument(clientId, id) {
       <div class="stack3">
         <div class="card"><h2>Varför den behöver dig</h2><p style="margin:0">${d.extraction_note || 'Tolkningen pågår.'}</p>
           ${(d.extraction?.notes || []).length ? h`<details class="small mut" style="margin-top:8px"><summary>Detaljer från tolkningen</summary><ul>${d.extraction.notes.map((n) => h`<li>${n}</li>`)}</ul></details>` : ''}
-          <div class="acts" style="margin-top:12px"><button class="btn" data-act="reextract">Tolka om</button></div></div>
+          <div class="acts" style="margin-top:12px"><button class="btn" data-act="reextract">Tolka om</button>${(d.questions || []).some((q) => !q.answered_at) ? '' : h`<button class="btn" data-act="ask-customer">Fråga kunden</button>`}</div></div>
+        ${questionsCard(d.questions, clientId)}
         ${sources.length ? h`<div class="card"><h2>Det som gick att läsa</h2><div id="flds">${fieldRows(sources.map((s) => ({ ...s, source_text: s.sourceText })), 'SEK')}</div></div>` : ''}
       </div></div></div>`, `#/k/${clientId}/underlag`);
   renderPdf($('#pdf'), `/clients/${clientId}/documents/${id}/file`, sources.filter((s) => s.bbox)).then(() => $('#flds') && linkHighlights($('#flds')));
   $('[data-act=back]').onclick = () => (history.length > 1 ? history.back() : go('#/'));
+  const askBtn = $('[data-act=ask-customer]');
+  if (askBtn) askBtn.onclick = async () => {
+    const text = await askCustomerDialog(clientId, d.filename);
+    if (!text) return;
+    try { await api('POST', `/clients/${clientId}/questions`, { documentId: id, text }); toast('Frågan är skickad till kunden.'); route(); } catch (e) { fail(e); }
+  };
   $('[data-act=reextract]').onclick = async (e) => {
     e.target.disabled = true;
     try {
@@ -500,6 +529,228 @@ async function viewSuppliers(clientId) {
     try { await api('POST', `/clients/${clientId}/suppliers`, { name: r.name, orgnr: r.orgnr, ...(r.bankgiro ? { bankgiro: r.bankgiro } : {}) }); route(); } catch (e) { fail(e); }
   };
   S.view = null;
+}
+
+/* ---------- Frågor till kunden (byråns sida) ---------- */
+function questionsCard(questions, clientId) {
+  if (!questions?.length) return '';
+  return h`<div class="card"><h2>Frågor till kunden</h2><div class="stack3">${questions.map((q) => h`<div class="qa">
+    <div class="small mut">${q.asked_by} frågade ${when(q.created_at)}</div><div>${q.text}</div>
+    ${q.answered_at ? h`<div class="ansb"><div class="small mut">${q.answered_by_name || 'Kunden'} svarade ${when(q.answered_at)}</div>${q.answer ? h`<div>${q.answer}</div>` : ''}
+      ${q.answer_document_id ? h`<a class="small" href="#/k/${clientId}/u/${q.answer_document_id}">Bifogad fil →</a>` : ''}</div>`
+      : h`<div>${chip(['Väntar på svar', 'review'])}</div>`}</div>`)}</div></div>`;
+}
+
+async function askCustomerDialog(clientId, about) {
+  const c = client(clientId);
+  const r = await ask({ title: 'Fråga kunden', text: `Frågan visas för ${c?.name ?? 'kunden'} i kundappen och gäller ${about}. Skriv som till en företagare: kort och utan bokföringstermer.`,
+    fields: [{ name: 'text', label: 'Fråga', textarea: true, required: true, value: '' }], ok: 'Skicka' });
+  return r?.text?.trim() || null;
+}
+
+/* ---------- Kundens användare (byråns sida) ---------- */
+async function viewCustomers(clientId) {
+  const c = client(clientId);
+  if (!c) throw new Error('Klienten finns inte eller du saknar behörighet');
+  const r = await api('GET', `/clients/${clientId}/customers`);
+  shell(h`<div class="fadein">
+    <div class="top"><div><h1>Kundens användare</h1><div class="sub">${c.name} · Kunden laddar upp underlag och svarar på frågor. Kunden ser aldrig kontering eller regler.</div></div>
+      <div class="tools"><button class="btn pri" data-act="invite">Bjud in kund</button></div></div>
+    ${r.items.length ? h`<div class="card scroll" style="padding:4px 8px"><table class="stack"><thead><tr><th>Namn</th><th>E-post</th><th>Läge</th><th></th></tr></thead>
+      <tbody>${r.items.map((u) => h`<tr><td data-l="Namn"><b style="font-weight:500">${u.name}</b></td><td data-l="E-post">${u.email}</td>
+        <td data-l="Läge">${u.active ? chip(['Aktiv', 'ok']) : u.invite_expires_at && new Date(u.invite_expires_at) > new Date() ? chip(['Inbjuden', 'review']) : chip(['Länken har gått ut', 'mut'])}</td>
+        <td data-l=""><div class="acts" style="justify-content:flex-end">${u.active ? '' : h`<button class="btn" data-act="reinvite" data-id="${u.id}" data-name="${u.name}">Ny länk</button>`}</div></td></tr>`)}</tbody></table></div>`
+      : h`<div class="card empty">Ingen på ${c.name} har en inloggning än. Bjud in den som sköter kvitton och fakturor.</div>`}
+  </div>`, `#/k/${clientId}/kunder`);
+  const showLink = (name, path) => ask({
+    title: `Länk till ${name}`, ok: 'Klar', cancel: null,
+    text: `Skicka länken till ${name}. Den gäller i ${r.inviteDays} dagar och kan bara användas en gång. Kunden väljer sitt eget lösenord.`,
+    body: h`<div class="inline nw"><input class="in" id="ilink" readonly value="${location.origin + path}"><button type="button" class="btn" id="icopy">Kopiera</button></div>`,
+  });
+  const wireCopy = () => setTimeout(() => {
+    const b = $('#icopy');
+    if (b) b.onclick = async () => { $('#ilink').select(); try { await navigator.clipboard.writeText($('#ilink').value); b.textContent = 'Kopierad'; } catch { document.execCommand('copy'); b.textContent = 'Kopierad'; } };
+  });
+  $('[data-act=invite]').onclick = async () => {
+    const f = await ask({ title: 'Bjud in kund', text: `Personen får en egen inloggning till ${c.name} och kan ladda upp underlag och svara på era frågor.`, ok: 'Skapa länk', fields: [
+      { name: 'name', label: 'Namn', required: true }, { name: 'email', label: 'E-post', required: true, type: 'email' }] });
+    if (!f) return;
+    try {
+      const x = await api('POST', `/clients/${clientId}/customers`, f);
+      await route();
+      wireCopy(); await showLink(f.name, x.invitePath);
+    } catch (e) { fail(e); }
+  };
+  document.querySelectorAll('[data-act=reinvite]').forEach((b) => (b.onclick = async () => {
+    try {
+      const x = await api('POST', `/clients/${clientId}/customers/${b.dataset.id}/invite`);
+      wireCopy(); await showLink(b.dataset.name, x.invitePath);
+      route();
+    } catch (e) { fail(e); }
+  }));
+}
+
+/* ---------- Inbjudan: kunden väljer lösenord ---------- */
+async function renderInvite(token) {
+  let info;
+  try { info = await api('GET', `/auth/invite/${token}`); } catch (e) {
+    $('#root').innerHTML = val(h`<div class="login"><div class="card stack3"><div class="brand" style="padding:0"><i></i><span>Bok</span></div>
+      <h1 style="font-size:24px">Länken fungerar inte</h1><p class="mut" style="margin:0">${e.message}</p><a class="btn" href="#/logga-in">Till inloggningen</a></div></div>`);
+    return;
+  }
+  $('#root').innerHTML = val(h`<div class="login"><form class="card stack3" id="lf">
+    <div class="brand" style="padding:0"><i></i><span>Bok</span></div>
+    <h1 style="font-size:24px">Välkommen, ${info.name.split(' ')[0]}</h1>
+    <p class="mut" style="margin:0">Välj ett lösenord för ${info.clientName}. Sedan kan du lägga in kvitton och fakturor direkt från mobilen.</p>
+    <input type="email" name="email" value="${info.email}" autocomplete="username" hidden>
+    <label class="f">E-post<input class="in" value="${info.email}" disabled></label>
+    <label class="f">Nytt lösenord, minst 10 tecken<input class="in" name="password" type="password" minlength="10" autocomplete="new-password" required></label>
+    <div class="err" id="lerr" role="alert"></div>
+    <button class="btn pri" style="justify-content:center">Kom igång</button></form></div>`);
+  $('#lf [name=password]').focus();
+  $('#lf').onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await api('POST', `/auth/invite/${token}`, { password: new FormData(e.target).get('password') });
+      await refreshMe();
+      go('#/kund');
+    } catch (err) { $('#lerr').textContent = err.message; }
+  };
+}
+
+/* ---------- Kundens sida ---------- */
+function kshell(content) {
+  $('#root').innerHTML = val(h`<div class="kw"><header class="khead">
+      <div class="brand" style="padding:0"><i></i><span>Bok</span></div>
+      ${S.customerOf.length > 1 ? h`<select class="in" id="kpick" aria-label="Bolag" style="width:auto">${S.customerOf.map((c) => h`<option value="${c.id}" ${location.hash.includes(c.id) ? new Raw('selected') : ''}>${c.name}</option>`)}</select>` : ''}
+      <button class="back" data-act="logout">Logga ut</button></header>
+    <main class="kmain" id="main" tabindex="-1">${content}</main></div>`);
+  $('[data-act=logout]').onclick = async () => { await api('POST', '/auth/logout'); S.me = null; go('#/logga-in'); };
+  const p = $('#kpick');
+  if (p) p.onchange = () => go(`#/kund/${p.value}`);
+}
+
+/** Läget för ett underlag, i kundens ord. */
+function customerStatus(d) {
+  if (d.has_question) return ['Behöver ditt svar', 'review'];
+  if (d.invoice_status === 'booked') return ['Bokförd', 'ok'];
+  if (['auto_approved', 'approved'].includes(d.invoice_status)) return ['Bokförs', 'ok'];
+  if (d.invoice_status === 'rejected') return ['Bokförs inte', 'mut'];
+  if (d.invoice_status === 'duplicate') return ['Fanns redan', 'mut'];
+  if (d.invoice_status) return ['Hos din konsult', 'mut'];
+  if (d.extraction_status === 'pending') return ['Läses in', 'mut'];
+  if (d.extraction_status === 'done') return ['Mottagen', 'ok'];
+  return ['Hos din konsult', 'mut'];
+}
+const MONTH = new Intl.DateTimeFormat('sv-SE', { month: 'long' });
+const DAY = new Intl.DateTimeFormat('sv-SE', { day: 'numeric', month: 'short' });
+const touch = matchMedia('(pointer:coarse)').matches;
+
+async function viewCustomer(clientId) {
+  if (!clientId || !S.customerOf.some((c) => c.id === clientId)) throw new Error('Du har ingen behörighet till bolaget');
+  const k = await api('GET', `/kund/${clientId}`);
+  const open = k.questions.filter((q) => !q.answered_at);
+  const answered = k.questions.filter((q) => q.answered_at);
+  const first = S.me.name.split(' ')[0];
+  const month = MONTH.format(new Date());
+  const about = (q) => q.invoice_no
+    ? h`Faktura ${q.invoice_no} från ${q.supplier_name}${q.total_ore != null ? h` · ${money(q.total_ore, q.currency)}` : ''}`
+    : q.filename ? h`${q.filename}` : h`Ett underlag`;
+  const fileLink = (docId) => `/kund/${clientId}/documents/${docId}/file`;
+
+  kshell(h`<div class="fadein kcol">
+    <div><h1>Hej ${first}</h1><div class="sub">${k.client.name} · Bokföringen sköts av ${k.client.firm_name}</div></div>
+
+    ${touch ? h`<div class="card kup"><b style="font-size:17px">Lägg in kvitto eller faktura</b>
+        <span class="small mut">Fota kvittot eller välj en PDF. Vi läser av det och bokför det som är tydligt.</span>
+        <div class="kbtns"><label class="btn pri" for="cam">Fota kvitto</label><label class="btn" for="file">Välj fil</label></div>
+        <input type="file" id="cam" accept="image/*" capture="environment" hidden><input type="file" id="file" multiple accept="application/pdf,image/*" hidden></div>`
+      : h`<label class="drop kdrop" id="drop">
+        <span class="big" aria-hidden="true">+</span><b style="font-size:17px">Lägg in kvitto eller faktura</b>
+        <span class="small mut">Dra hit filer eller klicka för att välja. Vi läser av det och bokför det som är tydligt.</span>
+        <input type="file" id="file" multiple accept="application/pdf,image/*" hidden></label>`}
+    <div id="ups" class="stack3" aria-live="polite"></div>
+
+    <section>
+      <div class="sect" style="margin-top:6px"><h2 style="margin:0">Frågor från byrån</h2>${open.length ? h`<span class="st review"><i></i>${open.length} väntar på dig</span>` : ''}</div>
+      ${open.length ? open.map((q) => h`<form class="qcard" data-q="${q.id}">
+          <div class="small mut">${about(q)}${q.document_id ? h` · <a href="${fileLink(q.document_id)}" target="_blank" rel="noopener">Visa underlaget</a>` : ''}</div>
+          <p style="margin:8px 0 10px;font-size:16px">${q.text}</p>
+          <textarea class="in" name="text" rows="2" placeholder="Skriv ditt svar"></textarea>
+          <div class="acts" style="margin-top:10px;justify-content:space-between">
+            <label class="btn"><input type="file" name="file" accept="application/pdf,image/*" hidden><span data-fn>Bifoga fil</span></label>
+            <button class="btn pri">Skicka svar</button></div>
+          <div class="small mut" style="margin-top:6px">${q.asked_by} · ${DAY.format(new Date(q.created_at))}</div></form>`)
+        : h`<div class="qcard mut">Inga frågor just nu. Tack!</div>`}
+      ${answered.length ? h`<details class="small mut" style="margin-top:4px"><summary>${answered.length} besvarade de senaste två veckorna</summary>
+        <div class="stack3" style="margin-top:10px">${answered.map((q) => h`<div class="qcard" style="margin:0"><div class="small mut">${about(q)}</div><div style="color:var(--ink);margin:4px 0">${q.text}</div>
+          <div class="ansb"><span class="small mut">Ditt svar:</span> <span style="color:var(--ink)">${q.answer || ''}</span>${q.answer_filename ? h` <span class="chip">${q.answer_filename}</span>` : ''}</div></div>`)}</div></details>` : ''}
+    </section>
+
+    <section>
+      <div class="sect"><h2 style="margin:0">Skickat</h2><span class="small mut">${month[0].toUpperCase() + month.slice(1)}: ${k.month.documents} inskickade, ${k.month.booked} bokförda</span></div>
+      ${k.documents.length ? h`<div class="card klist">${k.documents.map((d) => h`<a class="krow" href="${fileLink(d.id)}" target="_blank" rel="noopener">
+          <span><span class="kt">${d.supplier_name || d.filename}</span><span class="small mut">${DAY.format(new Date(d.received_at))}${d.supplier_name ? ` · ${d.filename}` : ''}</span></span>
+          <span class="kr">${d.total_ore != null ? h`<span class="num">${money(d.total_ore, d.currency)}</span>` : ''}${d.extraction_status === 'pending' && !d.invoice_status ? h`<span class="st mut"><span class="spin" style="width:9px;height:9px;border-width:1.5px"></span>Läses in</span>` : chip(customerStatus(d))}</span></a>`)}</div>`
+        : h`<div class="card empty">Inget skickat än. Börja med ett kvitto från i dag.</div>`}
+    </section>
+  </div>`);
+
+  const drop = $('#drop');
+  if (drop) {
+    drop.ondragover = (e) => { e.preventDefault(); drop.classList.add('over'); };
+    drop.ondragleave = () => drop.classList.remove('over');
+    drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove('over'); customerUpload(clientId, [...e.dataTransfer.files], 'upload'); };
+  }
+  $('#file').onchange = (e) => customerUpload(clientId, [...e.target.files], 'upload');
+  if ($('#cam')) $('#cam').onchange = (e) => customerUpload(clientId, [...e.target.files], 'photo');
+
+  document.querySelectorAll('form[data-q]').forEach((f) => {
+    const fi = f.querySelector('[name=file]');
+    fi.onchange = () => { f.querySelector('[data-fn]').textContent = fi.files[0]?.name || 'Bifoga fil'; };
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const btn = f.querySelector('button.pri');
+      const text = f.querySelector('[name=text]').value.trim();
+      const file = fi.files[0];
+      if (!text && !file) { toast('Skriv ett svar eller bifoga en fil.'); return; }
+      btn.disabled = true;
+      try {
+        const up = file ? await sendFile(clientId, file, 'upload') : null;
+        await api('POST', `/kund/${clientId}/questions/${f.dataset.q}/answer`, { ...(text ? { text } : {}), ...(up ? { documentId: up.documentId } : {}) });
+        toast('Tack! Svaret är skickat till byrån.');
+        route();
+      } catch (err) { fail(err); btn.disabled = false; }
+    };
+  });
+
+  // Underlag som läses in just nu: titta igen om en stund.
+  if (k.documents.some((d) => d.extraction_status === 'pending' && !d.invoice_status)) S.timer = setTimeout(() => location.hash.startsWith('#/kund') && route(), 3000);
+}
+
+const readB64 = (f) => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = no; r.readAsDataURL(f); });
+async function sendFile(clientId, f, channel) {
+  if (f.size > SIZE_LIMIT) throw new Error(`${f.name} är större än 20 MB`);
+  return api('POST', `/kund/${clientId}/documents`, { filename: f.name, mime: f.type || 'application/pdf', channel, contentBase64: await readB64(f) });
+}
+
+async function customerUpload(clientId, files, channel) {
+  const ups = $('#ups');
+  for (const f of files) {
+    const row = document.createElement('div');
+    row.className = 'qcard krow';
+    row.style.margin = '0';
+    row.innerHTML = val(h`<span class="kt">${f.name}</span><span class="st mut"><span class="spin" style="width:9px;height:9px;border-width:1.5px"></span>Skickar</span>`);
+    ups?.append(row);
+    try {
+      const r = await sendFile(clientId, f, channel);
+      row.lastElementChild.outerHTML = val(r.duplicate ? chip(['Fanns redan', 'mut']) : chip(['Mottagen', 'ok']));
+    } catch (e) {
+      row.lastElementChild.outerHTML = val(chip(['Gick inte', 'block']));
+      fail(e);
+    }
+  }
+  setTimeout(() => location.hash.startsWith('#/kund') && route(), 900);
 }
 
 /* ---------- Tangentbord ---------- */

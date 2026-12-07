@@ -27,9 +27,15 @@ export async function withClients<T>(db: Db, clientIds: string[], fn: (tx: Tx) =
   }
 }
 
-/** Hämtar vilka klienter en användare har behörighet till. */
+/** Klienter användaren arbetar med som konsult. Kundroller räknas inte: en kund når aldrig byråns vyer. */
 export async function clientIdsForUser(db: Db, userId: string): Promise<string[]> {
-  const r = await db.query('SELECT client_id FROM assignments WHERE user_id = $1', [userId]);
+  const r = await db.query("SELECT client_id FROM assignments WHERE user_id = $1 AND role <> 'kund'", [userId]);
+  return r.rows.map((x) => x.client_id as string);
+}
+
+/** Bolag där användaren är kund (sin egen sida: ladda upp och svara på frågor). */
+export async function customerClientIds(db: Db, userId: string): Promise<string[]> {
+  const r = await db.query("SELECT client_id FROM assignments WHERE user_id = $1 AND role = 'kund'", [userId]);
   return r.rows.map((x) => x.client_id as string);
 }
 

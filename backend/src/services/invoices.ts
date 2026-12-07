@@ -6,6 +6,7 @@ import { audit, withClients, type Db, type Tx } from '../db/pool.js';
 import type { LedgerPort } from '../ledger/port.js';
 import type { IntentPayload } from '../outbox/worker.js';
 import type { DocumentStore } from '../storage/documents.js';
+import { ensureQuestion, questionForChecks } from './customer.js';
 
 export class ConflictError extends Error {
   constructor(message: string) {
@@ -155,6 +156,9 @@ export async function propose(db: Db, ledger: LedgerPort, clientId: string, invo
     const proposalId = p.rows[0].id as string;
     await tx.query('UPDATE invoices SET status = $2, supplier_id = $3, version = version + 1 WHERE id = $1', [invoiceId, STATUS_BY_OUTCOME[d.outcome], supplier?.id ?? null]);
     await audit(tx, { clientId, actor, entity: 'invoice', entityId: invoiceId, action: `decision:${d.outcome}`, data: { proposalId, reasons: d.reasons, ruleVersion: rule?.version } });
+    if (d.outcome === 'ask_customer') {
+      await ensureQuestion(tx, clientId, invoiceId, inv.document_id, questionForChecks(d.checks), actor);
+    }
     let intentId: string | null = null;
     if (d.outcome === 'auto') {
       intentId = await createSupplierInvoiceIntent(tx, clientId, inv, supplier, lines, proposalId, null);

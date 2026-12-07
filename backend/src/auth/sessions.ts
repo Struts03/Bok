@@ -42,9 +42,13 @@ export async function login(db: Db, email: string, password: string): Promise<{ 
     return null;
   }
   failures.delete(e);
+  return { token: await createSession(db, u.id), user: { id: u.id, name: u.name } };
+}
+
+export async function createSession(db: Db, userId: string): Promise<string> {
   const token = newSessionToken();
-  await db.query(`INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, now() + interval '${SESSION_HOURS} hours')`, [tokenHash(token), u.id]);
-  return { token, user: { id: u.id, name: u.name } };
+  await db.query(`INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, now() + interval '${SESSION_HOURS} hours')`, [tokenHash(token), userId]);
+  return token;
 }
 
 export async function logout(db: Db, token: string) {

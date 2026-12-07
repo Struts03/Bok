@@ -40,7 +40,7 @@ DATABASE_URL_OWNER=postgres://app_owner:dev@localhost:5432/bok_demo DATABASE_URL
 DATABASE_URL=postgres://app_user:dev@localhost:5432/bok_demo TOKEN_ENC_KEY=$(openssl rand -base64 32) LEDGER=memory SECURE_COOKIES=0 npm start
 ```
 
-Öppna http://localhost:3000 och logga in som `erik@demo.test` eller `sara@demo.test` med lösenordet `demo-losenord-2026`. Demot har en syntetisk byrå med sju underlag: vanliga fakturor, en leverantör utan regel, en kreditfaktura som inte summerar, ett nytt bankgiro, en påminnelse och en inskannad PDF. `LEDGER=memory` betyder att inget skickas till Fortnox; bokningarna hamnar i en huvudbok i minnet.
+Öppna http://localhost:3000 och logga in som `erik@demo.test` eller `sara@demo.test` (konsulter) eller `anna@demo.test` (kund på Klient Alfa AB, ser kundappen) med lösenordet `demo-losenord-2026`. Demot har en syntetisk byrå med sju underlag: vanliga fakturor, en leverantör utan regel, en kreditfaktura som inte summerar, ett nytt bankgiro, en påminnelse och en inskannad PDF. `LEDGER=memory` betyder att inget skickas till Fortnox; bokningarna hamnar i en huvudbok i minnet.
 
 Utan LLM-steget (`LLM_PROVIDER=anthropic`) går alla fakturor till granskning, eftersom två metoder krävs för automatik.
 
@@ -52,6 +52,12 @@ Servas av backend på `/` (`web/`, inget byggsteg). Den har:
 - **Faktura:** originalet bredvid de utlästa fälten. Peka på ett fält så markeras var det står i PDF:en. Varför fakturan hamnade här, konteringen, godkänn (<kbd>⌘↵</kbd>) med eget konto, avvisa, lägg upp leverantör, bekräfta nytt bankgiro, kör beslutet igen, bokningen och loggen.
 - **Klient:** släpp PDF:er för att ladda upp och tolka direkt, och lista över underlag.
 - **Leverantörer och regler:** skapa och ändra regler. En regel blir automatisk först när en kollega godkänt den; knappen är avstängd för den som föreslog.
+- **Fråga kunden:** från en faktura eller ett underlag. Fakturan väntar då på kunden och kommer tillbaka till kön med en markering när kunden svarat. Beslutet "fråga kunden" (uppgifter saknas, oläsligt foto) skapar frågan automatiskt. Högst en obesvarad fråga per faktura.
+- **Kundens användare:** bjud in kunden. Länken gäller i 7 dagar och bara en gång, och kunden väljer själv lösenord. Ingen e-post skickas än: konsulten kopierar länken.
+
+## Kundappen
+
+`#/kund`, byggd för mobilen. Kunden fotar kvitton eller laddar upp PDF:er, svarar på byråns frågor med text och/eller en fil, och ser vad som hänt med det de skickat ("Bokförd", "Hos din konsult", "Behöver ditt svar"). Kunden är en egen roll (`kund`) och når bara `/kund/...`: aldrig kontering, regler eller byråns kö. En konsult når på samma sätt inte kundvyn.
 
 ## Inloggning
 

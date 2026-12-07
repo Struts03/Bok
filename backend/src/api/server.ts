@@ -1,13 +1,14 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { clientIdsForUser, withClients, type Db } from '../db/pool.js';
+import { clientIdsForUser, customerClientIds, withClients, type Db } from '../db/pool.js';
 import type { TokenCipher } from '../fortnox/crypto.js';
 import type { FortnoxOAuth } from '../fortnox/oauth.js';
 import { saveConnection } from '../fortnox/tokens.js';
 import type { LedgerPort } from '../ledger/port.js';
 import { approve, ConflictError, confirmBankDetails, NotAllowedError, propose, registerDocument, registerInvoice, rejectInvoice } from '../services/invoices.js';
-import { login, logout, readCookie, SESSION_COOKIE, SESSION_HOURS, sessionUser, tooManyFailures } from '../auth/sessions.js';
+import { createSession, login, logout, readCookie, SESSION_COOKIE, SESSION_HOURS, sessionUser, tooManyFailures } from '../auth/sessions.js';
+import { acceptInvite, answerQuestion, askCustomer, INVITE_DAYS, inviteCustomer, listCustomers, readInvite, reinviteCustomer } from '../services/customer.js';
 import { registerWeb } from './web.js';
 import { approveRuleVersion, createSupplier, proposeRuleVersion } from '../services/rules.js';
 import type { DocumentStore } from '../storage/documents.js';
@@ -28,7 +29,8 @@ export interface AppDeps {
   secureCookies?: boolean;
 }
 
-type User = { id: string; name: string; clientIds: string[] };
+/** clientIds: klienter som konsult. customerIds: egna bolag som kund. Mängderna hålls isär. */
+type User = { id: string; name: string; clientIds: string[]; customerIds: string[] };
 
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const ore = z.number().int();
@@ -97,7 +99,21 @@ export function buildApp(deps: AppDeps) {
       reply.code(401).send({ error: 'Inte inloggad' });
       return null;
     }
-    return { id: u.id, name: u.name, clientIds: await clientIdsForUser(db, u.id) };
+    return { id: u.id, name: u.name, clientIds: await clientIdsForUser(db, u.id), customerIds: await customerClientIds(db, u.id) };
+  }
+  function cookieFor(token: string) {
+    return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_HOURS * 3600}${deps.secureCookies ? '; Secure' : ''}`;
+  }
+  /** Kundens egna bolag. En konsult kommer inte åt kundvyn och tvärtom. */
+  async function forCustomer(req: FastifyRequest, reply: FastifyReply): Promise<{ u: User; clientId: string } | null> {
+    const u = await user(req, reply);
+    if (!u) return null;
+    const clientId = (req.params as { clientId: string }).clientId;
+    if (!u.customerIds.includes(clientId)) {
+      reply.code(403).send({ error: 'Ingen behörighet till bolaget' });
+      return null;
+    }
+    return { u, clientId };
   }
   async function forClient(req: FastifyRequest, reply: FastifyReply): Promise<{ u: User; clientId: string } | null> {
     const u = await user(req, reply);
@@ -118,8 +134,7 @@ export function buildApp(deps: AppDeps) {
     if (tooManyFailures(b.email.trim().toLowerCase())) return reply.code(429).send({ error: 'För många försök. Vänta en kvart.' });
     const r = await login(db, b.email, b.password);
     if (!r) return reply.code(401).send({ error: 'Fel e-post eller lösenord' });
-    const cookie = `${SESSION_COOKIE}=${r.token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_HOURS * 3600}${deps.secureCookies ? '; Secure' : ''}`;
-    return reply.header('set-cookie', cookie).send({ user: r.user });
+    return reply.header('set-cookie', cookieFor(r.token)).send({ user: r.user });
   });
 
   app.post('/auth/logout', async (req, reply) => {
@@ -138,7 +153,119 @@ export function buildApp(deps: AppDeps) {
               (SELECT count(*) FROM documents d WHERE d.client_id = c.id AND d.extraction_status IN ('needs_human','failed'))::int AS open_documents,
               EXISTS (SELECT 1 FROM ledger_connections l WHERE l.client_id = c.id) AS ledger_connected
        FROM clients c ORDER BY c.name`)).rows);
-    return { user: { id: u.id, name: u.name }, clients };
+    const customerOf = u.customerIds.length
+      ? await withClients(db, u.customerIds, async (tx) => (await tx.query('SELECT id, name, orgnr FROM clients ORDER BY name')).rows)
+      : [];
+    return { user: { id: u.id, name: u.name }, clients, customerOf };
+  });
+
+  // Inbjudan: kunden öppnar länken och väljer lösenord.
+  app.get('/auth/invite/:token', async (req, reply) => {
+    const r = await readInvite(db, (req.params as { token: string }).token);
+    return r ?? reply.code(404).send({ error: 'Länken är använd eller har gått ut. Be byrån om en ny.' });
+  });
+  app.post('/auth/invite/:token', async (req, reply) => {
+    const b = z.object({ password: z.string().min(10, 'Lösenordet måste ha minst 10 tecken').max(200) }).parse(req.body);
+    const userId = await acceptInvite(db, (req.params as { token: string }).token, b.password);
+    if (!userId) return reply.code(404).send({ error: 'Länken är använd eller har gått ut. Be byrån om en ny.' });
+    return reply.header('set-cookie', cookieFor(await createSession(db, userId))).send({ ok: true });
+  });
+
+  /* ---------- Kundens sida ---------- */
+
+  // Allt kunden ser: frågor från byrån, det senast inskickade och månadens läge.
+  app.get('/kund/:clientId', async (req, reply) => {
+    const a = await forCustomer(req, reply);
+    if (!a) return;
+    return withClients(db, [a.clientId], async (tx) => {
+      const client = (await tx.query('SELECT c.id, c.name, c.orgnr, f.name AS firm_name FROM clients c JOIN firms f ON f.id = c.firm_id WHERE c.id = $1', [a.clientId])).rows[0];
+      const questions = (await tx.query(`
+        SELECT q.id, q.text, q.asked_by, q.created_at, q.answer, q.answered_at, q.document_id, q.answer_document_id,
+               d.filename, i.supplier_name, i.invoice_no, i.total_ore, i.currency, to_char(i.invoice_date,'YYYY-MM-DD') AS invoice_date,
+               ad.filename AS answer_filename
+        FROM questions q
+        LEFT JOIN documents d ON d.id = q.document_id
+        LEFT JOIN invoices i ON i.id = q.invoice_id
+        LEFT JOIN documents ad ON ad.id = q.answer_document_id
+        WHERE q.answered_at IS NULL OR q.answered_at > now() - interval '14 days'
+        ORDER BY q.answered_at IS NULL DESC, q.created_at DESC LIMIT 50`)).rows;
+      const documents = (await tx.query(`
+        SELECT d.id, d.filename, d.mime, d.channel, d.doc_type, d.received_at, d.extraction_status,
+               i.status AS invoice_status, i.supplier_name, i.total_ore, i.currency,
+               EXISTS (SELECT 1 FROM questions q WHERE q.document_id = d.id AND q.answered_at IS NULL) AS has_question
+        FROM documents d LEFT JOIN invoices i ON i.document_id = d.id
+        ORDER BY d.received_at DESC LIMIT 30`)).rows;
+      const month = (await tx.query(`
+        SELECT (SELECT count(*) FROM documents WHERE received_at >= date_trunc('month', now()))::int AS documents,
+               (SELECT count(*) FROM invoices i JOIN documents d ON d.id = i.document_id
+                WHERE i.status = 'booked' AND d.received_at >= date_trunc('month', now()))::int AS booked`)).rows[0];
+      const num = (x: { total_ore: unknown }) => ({ ...x, total_ore: x.total_ore == null ? null : Number(x.total_ore) });
+      return { client, questions: questions.map(num), documents: documents.map(num), month };
+    });
+  });
+
+  // Kunden laddar upp eller fotar. Svaret kommer direkt; tolkningen sker strax efter.
+  app.post('/kund/:clientId/documents', async (req, reply) => {
+    const a = await forCustomer(req, reply);
+    if (!a) return;
+    const b = z.object({
+      filename: z.string().min(1).max(255), mime: z.string().regex(/^(application\/pdf|image\/(jpeg|png|heic|heif|webp))$/, 'Bara PDF eller bild'),
+      channel: z.enum(['upload', 'photo']), contentBase64: z.string().min(1),
+    }).parse(req.body);
+    const r = await registerDocument(db, deps.store, a.clientId, { ...b, bytes: Buffer.from(b.contentBase64, 'base64') }, a.u.name);
+    if (!r.duplicate && deps.extraction) {
+      deps.extraction.process(r.documentId, a.clientId).catch((e) => app.log.error(e));
+    }
+    return reply.code(r.duplicate ? 200 : 201).send(r);
+  });
+
+  app.get('/kund/:clientId/documents/:documentId/file', async (req, reply) => {
+    const a = await forCustomer(req, reply);
+    if (!a) return;
+    const { documentId } = req.params as { documentId: string };
+    const d = await withClients(db, [a.clientId], async (tx) => (await tx.query('SELECT storage_key, mime, filename FROM documents WHERE id = $1', [documentId])).rows[0]);
+    if (!d) return reply.code(404).send({ error: 'Filen finns inte' });
+    return reply.header('content-type', d.mime).header('content-disposition', `inline; filename="${encodeURIComponent(d.filename)}"`).send(await deps.store.get(d.storage_key));
+  });
+
+  app.post('/kund/:clientId/questions/:id/answer', async (req, reply) => {
+    const a = await forCustomer(req, reply);
+    if (!a) return;
+    const b = z.object({ text: z.string().max(2000).optional(), documentId: z.string().uuid().optional() }).parse(req.body);
+    return answerQuestion(db, a.u, a.clientId, (req.params as { id: string }).id, b);
+  });
+
+  /* ---------- Byråns sida av kundkontakten ---------- */
+
+  app.post('/clients/:clientId/questions', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    const b = z.object({
+      invoiceId: z.string().uuid().optional(), documentId: z.string().uuid().optional(),
+      text: z.string().trim().min(3).max(2000), expectedVersion: z.number().int().optional(),
+    }).parse(req.body);
+    return reply.code(201).send(await askCustomer(db, a.u, a.clientId, b));
+  });
+
+  app.get('/clients/:clientId/customers', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    return { items: await listCustomers(db, a.clientId), inviteDays: INVITE_DAYS };
+  });
+
+  app.post('/clients/:clientId/customers', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    const b = z.object({ name: z.string().trim().min(1).max(200), email: z.string().trim().email().max(200) }).parse(req.body);
+    const r = await inviteCustomer(db, a.u, a.clientId, b);
+    return reply.code(201).send({ userId: r.userId, invitePath: `/#/inbjudan/${r.token}`, inviteDays: INVITE_DAYS });
+  });
+
+  app.post('/clients/:clientId/customers/:userId/invite', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    const r = await reinviteCustomer(db, a.u, a.clientId, (req.params as { userId: string }).userId);
+    return { invitePath: `/#/inbjudan/${r.token}`, inviteDays: INVITE_DAYS };
   });
 
   // Läget de senaste 30 dagarna: hur mycket som gick automatiskt.
@@ -169,17 +296,21 @@ export function buildApp(deps: AppDeps) {
       const r = await tx.query(`
         SELECT i.id, i.client_id, c.name AS client_name, i.kind, i.supplier_name, i.invoice_no,
                to_char(i.invoice_date,'YYYY-MM-DD') AS invoice_date, i.total_ore, i.currency, i.status, i.version,
-               p.id AS proposal_id, p.outcome, p.reasons, b.state AS booking_state, b.last_error
+               p.id AS proposal_id, p.outcome, p.reasons, b.state AS booking_state, b.last_error,
+               q.answered_at AS question_answered_at, q.answer AS question_answer
         FROM invoices i
         JOIN clients c ON c.id = i.client_id
         LEFT JOIN LATERAL (SELECT * FROM proposals WHERE invoice_id = i.id ORDER BY created_at DESC LIMIT 1) p ON true
         LEFT JOIN LATERAL (SELECT * FROM booking_intents WHERE invoice_id = i.id ORDER BY created_at DESC LIMIT 1) b ON true
+        LEFT JOIN LATERAL (SELECT * FROM questions WHERE invoice_id = i.id ORDER BY created_at DESC LIMIT 1) q ON true
         WHERE i.status IN ('awaiting_review','blocked','awaiting_customer') OR b.state IN ('needs_human','failed')
         ORDER BY CASE i.status WHEN 'blocked' THEN 0 ELSE 1 END, i.invoice_date`);
       // Underlag som tolkningen inte klarade säkert. De har ingen faktura än.
       const d = await tx.query(`
-        SELECT d.id, d.client_id, c.name AS client_name, d.filename, d.doc_type, d.extraction_status, d.extraction_note, d.received_at
+        SELECT d.id, d.client_id, c.name AS client_name, d.filename, d.doc_type, d.extraction_status, d.extraction_note, d.received_at,
+               q.answered_at AS question_answered_at, q.answer AS question_answer, q.id AS question_id
         FROM documents d JOIN clients c ON c.id = d.client_id
+        LEFT JOIN LATERAL (SELECT * FROM questions WHERE document_id = d.id AND invoice_id IS NULL ORDER BY created_at DESC LIMIT 1) q ON true
         WHERE d.extraction_status IN ('needs_human','failed')
         ORDER BY d.received_at`);
       return { items: r.rows.map((x) => ({ ...x, total_ore: Number(x.total_ore) })), documents: d.rows };
@@ -200,7 +331,9 @@ export function buildApp(deps: AppDeps) {
       const proposals = await tx.query('SELECT p.*, v.version AS rule_version, v.mode AS rule_mode FROM proposals p LEFT JOIN rule_versions v ON v.id = p.rule_version_id WHERE p.invoice_id = $1 ORDER BY p.created_at', [id]);
       const intents = await tx.query('SELECT id, marker, state, ledger_ref, last_error, approved_by, send_attempts, created_at, state_changed_at FROM booking_intents WHERE invoice_id = $1 ORDER BY created_at', [id]);
       const events = await tx.query("SELECT actor, entity, action, data, at FROM audit_events WHERE entity_id = $1 OR data->>'invoiceId' = $1 ORDER BY id", [id]);
-      return { invoice: inv, document: doc.rows[0], fields: fields.rows, proposals: proposals.rows, bookings: intents.rows, log: events.rows };
+      const questions = await tx.query(`SELECT q.id, q.text, q.asked_by, q.created_at, q.answer, q.answered_at, q.answer_document_id, u.name AS answered_by_name
+        FROM questions q LEFT JOIN users u ON u.id = q.answered_by WHERE q.invoice_id = $1 ORDER BY q.created_at`, [id]);
+      return { invoice: inv, document: doc.rows[0], fields: fields.rows, proposals: proposals.rows, bookings: intents.rows, log: events.rows, questions: questions.rows };
     });
   });
 
@@ -237,7 +370,11 @@ export function buildApp(deps: AppDeps) {
       `SELECT d.id, d.filename, d.mime, d.sha256, d.channel, d.doc_type, d.received_at, d.extraction_status, d.extraction_attempts,
               d.extraction_note, d.extraction, d.page_sizes, (SELECT id FROM invoices i WHERE i.document_id = d.id LIMIT 1) AS invoice_id
        FROM documents d WHERE d.id = $1`, [documentId])).rows[0]);
-    return d ?? reply.code(404).send({ error: 'Dokumentet finns inte' });
+    if (!d) return reply.code(404).send({ error: 'Dokumentet finns inte' });
+    const questions = await withClients(db, [a.clientId], async (tx) => (await tx.query(
+      `SELECT q.id, q.text, q.asked_by, q.created_at, q.answer, q.answered_at, q.answer_document_id, u.name AS answered_by_name
+       FROM questions q LEFT JOIN users u ON u.id = q.answered_by WHERE q.document_id = $1 AND q.invoice_id IS NULL ORDER BY q.created_at`, [documentId])).rows);
+    return { ...d, questions };
   });
 
   // Originalfilen, för att visa var ett fält stod.

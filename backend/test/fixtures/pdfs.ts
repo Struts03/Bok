@@ -102,3 +102,42 @@ export async function scannedPdf(): Promise<Buffer> {
   for (let i = 0; i < 30; i++) page.drawRectangle({ x: 50, y: 780 - i * 20, width: 200 + (i % 5) * 40, height: 8, color: rgb(0.2, 0.2, 0.2) });
   return Buffer.from(await doc.save());
 }
+
+export interface ReceiptSpec {
+  seller?: string;
+  sellerOrgnr?: string;
+  receiptNo?: string | null;
+  date?: string;
+  rows?: Array<[string, string]>;
+  total?: string;
+  vat?: string;
+  net?: string;
+}
+
+/** Ett kassakvitto: smal sida, inget fakturanummer, ingen köpare. Syntetiskt. */
+export async function receiptPdf(o: ReceiptSpec = {}): Promise<Buffer> {
+  const s = {
+    seller: 'Hörnets Järn & Färg AB', sellerOrgnr: '556720-4416', receiptNo: '88213', date: '2026-12-04',
+    rows: [['Skruv 4x40, 200 st', '149,00'], ['Silikon vit', '200,00']] as Array<[string, string]>,
+    total: '349,00', vat: '69,80', net: '279,20', ...o,
+  };
+  const doc = await PDFDocument.create();
+  const page = doc.addPage([226, 500]);
+  const f = await doc.embedFont(StandardFonts.Courier);
+  const b = await doc.embedFont(StandardFonts.CourierBold);
+  const t = (text: string, x: number, y: number, size = 8, font = f) => page.drawText(text, { x, y, size, font, color: rgb(0.1, 0.1, 0.1) });
+  t(s.seller, 14, 470, 10, b);
+  t(`Org.nr ${s.sellerOrgnr}`, 14, 456);
+  t('KVITTO', 80, 432, 13, b);
+  if (s.receiptNo) t(`Kvittonr: ${s.receiptNo}`, 14, 412);
+  t(`Datum: ${s.date}   14:32`, 14, 400);
+  let y = 376;
+  for (const [d, a] of s.rows) { t(d, 14, y); t(a, 170, y); y -= 12; }
+  y -= 10;
+  t('Totalt', 14, y, 10, b); t(s.total, 160, y, 10, b); y -= 14;
+  t('Moms 25 %', 14, y); t(s.vat, 170, y); y -= 12;
+  t('Netto', 14, y); t(s.net, 170, y); y -= 18;
+  t('Kortköp  ****1234  Godkänt', 14, y);
+  t('Tack för ditt köp!', 50, 30);
+  return Buffer.from(await doc.save());
+}

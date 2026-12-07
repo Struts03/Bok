@@ -23,7 +23,7 @@ npm start              # API på :3000, tolkning och utkorg var 2:a sekund
 ```
 
 ```bash
-npm test               # 74 tester: inloggning, tolkning, domän, Fortnox-HTTP, hela flödet och API
+npm test               # 92 tester: inloggning, tolkning, domän, kvitton, ensamläge, kundapp, Fortnox-HTTP, hela flödet och API
 ```
 
 Testerna behöver databasen `bokforing_test` och rollerna `app_owner` (ägare) och `app_user` (appen). Se `test/helpers.ts`.
@@ -59,6 +59,21 @@ Servas av backend på `/` (`web/`, inget byggsteg). Den har:
 
 `#/kund`, byggd för mobilen. Kunden fotar kvitton eller laddar upp PDF:er, svarar på byråns frågor med text och/eller en fil, och ser vad som hänt med det de skickat ("Bokförd", "Hos din konsult", "Behöver ditt svar"). Kunden är en egen roll (`kund`) och når bara `/kund/...`: aldrig kontering, regler eller byråns kö. En konsult når på samma sätt inte kundvyn.
 
+## Kvitton och ensamläge
+
+Ett kvitto bokförs som en verifikation: kostnaden (netto) och ingående moms (2641) i debet, och kontot det betalades från i kredit. Betalsättet väljs per kvitto. Kunden väljer det i kundappen, och konsulten kan ändra det vid godkännandet:
+
+- **Företagskort:** standard 1930.
+- **Utlägg:** standard 2893, skuld till ägaren.
+
+Konton, verifikationsserie och standardbetalsätt ställs in per bolag under **Inställningar**. Kvitton på representation (6071/6072) och negativa kvitton går alltid till konsult. Ett foto som bara LLM-steget har läst går till granskning. Ett foto som inte går att läsa alls blir en fråga till kunden.
+
+**Ensamläge** (per bolag, av som standard) är för ett bolag där ägaren sköter bokföringen själv. Ägaren får då godkänna sin egen regel som automatisk, men bara om regeln har en beloppsgräns och tre underlag från leverantören redan bokförts för hand på regelns konto. Annars gäller fyraögonsprincipen som vanligt. Databasen tillåter samma person som förslagsställare och godkännare bara när versionen är markerad som självgodkänd, och det loggas.
+
+## Drift
+
+`Dockerfile` och `docker-compose.yml` kör appen och Postgres. `npm run setup` lägger upp ett eget bolag. Hela vägen från server till automatisk bokföring står i [DRIFT.md](DRIFT.md).
+
 ## Inloggning
 
 E-post och lösenord (scrypt). Sessionen är en slumpad token i en HttpOnly-kaka i 12 timmar; bara hashen sparas. Ändrande anrop kräver rubriken `x-bok: 1`, som en annan webbplats inte kan skicka. Högst fem felaktiga försök per e-post och kvart. `DEV_AUTH=1` godtar `x-user-id` för utveckling och används av testerna.
@@ -70,7 +85,7 @@ E-post och lösenord (scrypt). Sessionen är en slumpad token i en HttpOnly-kaka
 | Tolkning | `src/extraction/` | Textlager, svenska fältregler, LLM-steg, avstämning och worker. Se nedan. |
 | Belopp | `src/domain/money.ts` | Allt i öre som heltal. Momsberäkning utan flyttal. |
 | Beslutstabell | `src/domain/decision.ts` | Kontrollerna och utfallen auto, fråga kund, konsult och blockera. Strängaste utfallet vinner. AI-konfidens räcker aldrig ensam. |
-| Verifikationer | `src/domain/voucher.ts` | Kontering för faktura och kreditfaktura, balanskontroll, rättelse som ny verifikation. |
+| Verifikationer | `src/domain/voucher.ts` | Kontering för faktura, kreditfaktura och kvitto, balanskontroll, rättelse som ny verifikation. |
 | Databas | `src/db/migrations/001_init.sql` | Klienter, underlag, fakturor, fält med källa, leverantörer, regler med versioner, förslag, utkorg och logg. RLS per klient. Loggen går inte att ändra. |
 | Tjänster | `src/services/` | Ta emot underlag, registrera faktura, besluta, godkänna, bekräfta bankgiro, regler med fyraögonsprincipen. |
 | Huvudboksport | `src/ledger/port.ts` | Gränssnittet mot huvudboken. Fortnox är första implementationen. |

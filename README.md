@@ -23,9 +23,13 @@ npm run migrate
 npm test
 ```
 
+## Köra på riktigt
+
+Se `backend/DRIFT.md`: Docker Compose, uppläggning av eget bolag, Fortnox-verifiering, LLM och vägen från skuggläge till automatik.
+
 ## Status
 
-- 79 tester, alla med syntetisk data. Arbetsytan och kundappen är dessutom provkörda i webbläsare på dator och mobil.
+- 92 tester, alla med syntetisk data. Arbetsytan och kundappen är dessutom provkörda i webbläsare på dator och mobil.
 - Fortnox-kopplingen är inte verifierad mot det riktiga API:t. Allt som behöver kontrolleras är markerat `VERIFIERA` i `backend/src/fortnox/endpoints.ts`.
 - LLM-steget i tolkningen är inte testat mot det riktiga API:t.
 - Tolkningen är bara prövad på syntetiska fakturor.

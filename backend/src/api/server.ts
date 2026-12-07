@@ -10,7 +10,8 @@ import { approve, ConflictError, confirmBankDetails, NotAllowedError, propose, r
 import { createSession, login, logout, readCookie, SESSION_COOKIE, SESSION_HOURS, sessionUser, tooManyFailures } from '../auth/sessions.js';
 import { acceptInvite, answerQuestion, askCustomer, INVITE_DAYS, inviteCustomer, listCustomers, readInvite, reinviteCustomer } from '../services/customer.js';
 import { registerWeb } from './web.js';
-import { approveRuleVersion, createSupplier, proposeRuleVersion } from '../services/rules.js';
+import { readSettings, SettingsSchema, updateSettings } from '../services/settings.js';
+import { approveRuleVersion, bookedWithAccount, createSupplier, proposeRuleVersion, SOLO_MIN_HISTORY } from '../services/rules.js';
 import type { DocumentStore } from '../storage/documents.js';
 import type { ExtractionWorker } from '../extraction/worker.js';
 
@@ -32,10 +33,11 @@ export interface AppDeps {
 /** clientIds: klienter som konsult. customerIds: egna bolag som kund. Mängderna hålls isär. */
 type User = { id: string; name: string; clientIds: string[]; customerIds: string[] };
 
+const PaidWithSchema = z.enum(['company_card', 'own_money']);
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const ore = z.number().int();
 const FactsSchema = z.object({
-  kind: z.enum(['invoice', 'credit_note']),
+  kind: z.enum(['invoice', 'credit_note', 'receipt']),
   supplierOrgnr: z.string().min(1), supplierName: z.string().min(1), invoiceNo: z.string(),
   creditForInvoiceNo: z.string().optional(), invoiceDate: date, dueDate: date.optional(), currency: z.string().length(3),
   netOre: ore, vatOre: ore, totalOre: ore, vatRates: z.array(z.number()),
@@ -178,7 +180,7 @@ export function buildApp(deps: AppDeps) {
     const a = await forCustomer(req, reply);
     if (!a) return;
     return withClients(db, [a.clientId], async (tx) => {
-      const client = (await tx.query('SELECT c.id, c.name, c.orgnr, f.name AS firm_name FROM clients c JOIN firms f ON f.id = c.firm_id WHERE c.id = $1', [a.clientId])).rows[0];
+      const client = (await tx.query('SELECT c.id, c.name, c.orgnr, c.receipt_paid_with_default, f.name AS firm_name FROM clients c JOIN firms f ON f.id = c.firm_id WHERE c.id = $1', [a.clientId])).rows[0];
       const questions = (await tx.query(`
         SELECT q.id, q.text, q.asked_by, q.created_at, q.answer, q.answered_at, q.document_id, q.answer_document_id,
                d.filename, i.supplier_name, i.invoice_no, i.total_ore, i.currency, to_char(i.invoice_date,'YYYY-MM-DD') AS invoice_date,
@@ -210,7 +212,7 @@ export function buildApp(deps: AppDeps) {
     if (!a) return;
     const b = z.object({
       filename: z.string().min(1).max(255), mime: z.string().regex(/^(application\/pdf|image\/(jpeg|png|heic|heif|webp))$/, 'Bara PDF eller bild'),
-      channel: z.enum(['upload', 'photo']), contentBase64: z.string().min(1),
+      channel: z.enum(['upload', 'photo']), contentBase64: z.string().min(1), paidWith: PaidWithSchema.optional(),
     }).parse(req.body);
     const r = await registerDocument(db, deps.store, a.clientId, { ...b, bytes: Buffer.from(b.contentBase64, 'base64') }, a.u.name);
     if (!r.duplicate && deps.extraction) {
@@ -342,7 +344,7 @@ export function buildApp(deps: AppDeps) {
     if (!a) return;
     const b = z.object({
       filename: z.string().min(1).max(255), mime: z.string().min(3), channel: z.enum(['email', 'upload', 'photo', 'peppol']),
-      contentBase64: z.string().min(1),
+      contentBase64: z.string().min(1), paidWith: PaidWithSchema.optional(),
     }).parse(req.body);
     const r = await registerDocument(db, deps.store, a.clientId, { ...b, bytes: Buffer.from(b.contentBase64, 'base64') }, a.u.name);
     // ?extract=now tolkar direkt i stället för att vänta på workern (för uppladdning i gränssnittet).
@@ -404,8 +406,23 @@ export function buildApp(deps: AppDeps) {
   app.post('/clients/:clientId/proposals/:id/approve', async (req, reply) => {
     const a = await forClient(req, reply);
     if (!a) return;
-    const b = z.object({ expectedVersion: z.number().int(), account: z.number().int().min(1000).max(8999).optional() }).parse(req.body);
+    const b = z.object({ expectedVersion: z.number().int(), account: z.number().int().min(1000).max(8999).optional(), paidWith: PaidWithSchema.optional() }).parse(req.body);
     return approve(db, a.u, a.clientId, (req.params as { id: string }).id, b);
+  });
+
+  // Bolagets inställningar för kvitton, automatik och ensamläge.
+  app.get('/clients/:clientId/settings', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    return readSettings(db, a.clientId);
+  });
+  app.patch('/clients/:clientId/settings', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    const b = SettingsSchema.parse(req.body);
+    if (!Object.keys(b).length) return reply.code(400).send({ error: 'Inget att ändra' });
+    await updateSettings(db, a.u, a.clientId, b);
+    return readSettings(db, a.clientId);
   });
 
   app.post('/clients/:clientId/suppliers', async (req, reply) => {
@@ -489,8 +506,15 @@ export function buildApp(deps: AppDeps) {
         FROM rule_versions v JOIN rules r ON r.id = v.rule_id
         JOIN users pu ON pu.id = v.proposed_by LEFT JOIN users au ON au.id = v.approved_by
         ORDER BY v.version DESC`)).rows;
-      // Utan godkänd version i läge auto: förslag i läge suggest räknas som "vill bli auto" bara om någon ber om det.
-      return { items: sup.map((s) => ({ ...s, versions: versions.filter((v) => v.supplier_id === s.id).map((v) => ({ ...v, vat_rate: Number(v.vat_rate), limit_ore: v.limit_ore == null ? null : Number(v.limit_ore) })) })) };
+      const solo = (await tx.query('SELECT solo_mode FROM clients WHERE id = $1', [a.clientId])).rows[0]?.solo_mode as boolean;
+      const items = [];
+      for (const s of sup) {
+        const vs = versions.filter((v) => v.supplier_id === s.id).map((v) => ({ ...v, vat_rate: Number(v.vat_rate), limit_ore: v.limit_ore == null ? null : Number(v.limit_ore) }));
+        // I ensamläge visas hur mycket historik den väntande versionen har.
+        const pending = vs.find((v) => !v.approved_at);
+        items.push({ ...s, versions: vs, history: solo && pending ? await bookedWithAccount(tx, s.id, pending.account) : null });
+      }
+      return { items, soloMode: solo, soloMinHistory: SOLO_MIN_HISTORY };
     });
   });
 

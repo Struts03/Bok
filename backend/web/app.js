@@ -66,6 +66,7 @@ const REASON = {
   EXTRACTION_UNCERTAIN: 'Osäker tolkning', UNKNOWN_SUPPLIER: 'Ny leverantör', NO_RULE: 'Ingen regel', RULE_NOT_AUTO: 'Regeln föreslår bara',
   VAT_DEVIATION: 'Avvikande moms', MULTIPLE_VAT_RATES: 'Flera momssatser', FOREIGN_CURRENCY: 'Utländsk valuta', CREDIT_NOTE: 'Kreditfaktura',
   OVER_CLIENT_LIMIT: 'Över klientens gräns', OVER_RULE_LIMIT: 'Över regelns gräns', AMOUNT_ANOMALY: 'Ovanligt belopp', POSSIBLE_DUPLICATE: 'Möjlig dubblett',
+  REPRESENTATION: 'Representation', RECEIPT_NEGATIVE: 'Retur på kvitto',
 };
 const BLOCKING = new Set(['DUPLICATE_CERTAIN', 'WRONG_BUYER', 'PERIOD_LOCKED', 'BANK_DETAILS_CHANGED', 'SUM_MISMATCH']);
 const FIELD = {
@@ -85,6 +86,8 @@ const DOCTYPE = {
   statement: 'Kontoutdrag', contract: 'Avtal', not_accounting: 'Inget underlag', unreadable: 'Oläslig',
 };
 const EXTRACTION = { pending: ['Tolkas', 'mut'], done: ['Tolkad', 'ok'], needs_human: ['Behöver dig', 'review'], failed: ['Misslyckades', 'block'] };
+const PAID = { company_card: 'Företagskort', own_money: 'Utlägg' };
+const KIND = { invoice: 'Faktura', credit_note: 'Kreditfaktura', receipt: 'Kvitto' };
 const MODE = { shadow: 'Skugga', suggest: 'Föreslår', auto: 'Automatisk', paused: 'Pausad' };
 const chip = ([label, cls]) => h`<span class="st ${cls}"><i></i>${label}</span>`;
 const fmtField = (name, v, cur) => {
@@ -120,6 +123,7 @@ async function route() {
     else if ((r = m(/^#\/k\/([\w-]+)\/underlag$/))) await viewDocuments(r[1]);
     else if ((r = m(/^#\/k\/([\w-]+)\/leverantorer$/))) await viewSuppliers(r[1]);
     else if ((r = m(/^#\/k\/([\w-]+)\/kunder$/))) await viewCustomers(r[1]);
+    else if ((r = m(/^#\/k\/([\w-]+)\/installningar$/))) await viewSettings(r[1]);
     else await viewQueue();
   } catch (e) {
     if (e.message === 'Inte inloggad') return;
@@ -144,7 +148,7 @@ function shell(content, active = location.hash) {
       <div class="grp">Klienter</div>
       ${S.clients.map((c) => h`
         ${nl(`#/k/${c.id}/underlag`, c.name, c.open_invoices + c.open_documents ? h`<b>${c.open_invoices + c.open_documents}</b>` : '')}
-        ${active.startsWith(`#/k/${c.id}`) ? h`${nl(`#/k/${c.id}/leverantorer`, h`<span class="mut" style="padding-left:10px">Leverantörer och regler</span>`)}${nl(`#/k/${c.id}/kunder`, h`<span class="mut" style="padding-left:10px">Kundens användare</span>`)}` : ''}`)}
+        ${active.startsWith(`#/k/${c.id}`) ? h`${nl(`#/k/${c.id}/leverantorer`, h`<span class="mut" style="padding-left:10px">Leverantörer och regler</span>`)}${nl(`#/k/${c.id}/kunder`, h`<span class="mut" style="padding-left:10px">Kundens användare</span>`)}${nl(`#/k/${c.id}/installningar`, h`<span class="mut" style="padding-left:10px">Inställningar</span>`)}` : ''}`)}
       <div class="who"><span class="who-name">${S.me.name}<br></span><button class="back" data-act="logout">Logga ut</button></div>
     </nav>
     <main id="main" tabindex="-1">${content}</main></div>`);
@@ -265,7 +269,9 @@ function linkHighlights(scope) {
 }
 
 /** Fält per namn, med värde per metod och om metoderna är överens. */
-function fieldRows(fields, cur) {
+const RECEIPT_FIELD = { invoiceNo: 'Kvittonummer', invoiceDate: 'Datum', totalOre: 'Totalt' };
+function fieldRows(fields, cur, kind) {
+  const label = (name) => (kind === 'receipt' && RECEIPT_FIELD[name]) || FIELD[name] || name;
   const by = new Map();
   for (const f of fields) by.set(f.name, [...(by.get(f.name) || []), f]);
   const names = [...by.keys()].sort((a, b) => FIELD_ORDER.indexOf(a) - FIELD_ORDER.indexOf(b));
@@ -275,7 +281,7 @@ function fieldRows(fields, cur) {
     const src = fs.some((f) => f.bbox);
     const conf = Math.min(...fs.map((f) => Number(f.confidence)));
     return h`<div class="fld ${src ? 'src' : ''}" data-f="${name}" title="${fs.map((f) => `${METHOD[f.method] || f.method}: ${f.source_text ?? f.sourceText ?? ''}`).join('\n')}">
-      <span class="k">${FIELD[name] || name}</span>
+      <span class="k">${label(name)}</span>
       <span class="v">${agree ? fmtField(name, fs[0].value, cur) : fs.map((f) => h`<div>${fmtField(name, f.value, cur)} <span class="small mut">${METHOD[f.method] || f.method}</span></div>`)}</span>
       <span class="m">${fs.map((f) => h`<span class="${f.method === 'llm' ? 'ai' : ''}">${METHOD[f.method] || f.method}</span>`)}
         ${fs.length > 1 ? (agree ? h`<span class="ok">Överens</span>` : h`<span class="no">Oense</span>`) : ''}
@@ -301,7 +307,7 @@ async function viewInvoice(clientId, id) {
   shell(h`<div class="fadein">
     <button class="back" data-act="back">← Att göra</button>
     <div class="top"><div><h1>${inv.supplier_name || 'Okänd säljare'}</h1>
-      <div class="sub">${inv.kind === 'credit_note' ? 'Kreditfaktura' : 'Faktura'} ${inv.invoice_no} · ${c?.name ?? ''} · ${inv.invoice_date}</div></div>
+      <div class="sub">${KIND[inv.kind] || 'Faktura'} ${inv.kind === 'receipt' && inv.invoice_no.includes('/') ? '' : inv.invoice_no} · ${c?.name ?? ''} · ${inv.invoice_date}${inv.kind === 'receipt' ? ` · betalt med ${(PAID[inv.paid_with] || 'okänt').toLowerCase()}` : ''}</div></div>
       <div class="tools">${chip(STATUS[inv.status] || [inv.status, 'mut'])}<span class="kpi"><span class="n" style="font-size:24px">${money(Number(inv.total_ore), inv.currency)}</span></span></div></div>
     <div class="detail">
       <div class="pdfw" id="pdf" aria-label="Originalet"></div>
@@ -312,7 +318,7 @@ async function viewInvoice(clientId, id) {
           <div class="acts" style="margin-top:12px">${actionsFor(reasons, inv, clientId)}</div></div>` : ''}
 
         <div class="card"><div class="sect" style="margin:0 0 6px"><h2 style="margin:0">Utläst ur underlaget</h2><span class="small mut">Peka på ett fält för att se var det står</span></div>
-          <div id="flds">${fieldRows(t.fields, inv.currency)}</div></div>
+          <div id="flds">${fieldRows(t.fields, inv.currency, inv.kind)}</div></div>
 
         <div class="card"><h2>Kontering</h2>
           ${lines.length ? h`<table class="ver"><thead><tr><th>Konto</th><th class="num">Debet</th><th class="num">Kredit</th></tr></thead>
@@ -321,6 +327,7 @@ async function viewInvoice(clientId, id) {
           : h`<p class="mut small" style="margin:0">Ingen regel för leverantören. Ange kostnadskonto när du godkänner.</p>`}
           ${reviewable ? h`<div class="acts" style="margin-top:14px">
             <label class="f" style="width:150px">Kostnadskonto<input class="in" id="acct" inputmode="numeric" placeholder="${lines[0]?.account ?? 't.ex. 6110'}"></label>
+            ${inv.kind === 'receipt' ? h`<label class="f" style="width:170px">Betalt med<select class="in" id="paid">${Object.entries(PAID).map(([v, l]) => h`<option value="${v}" ${v === inv.paid_with ? new Raw('selected') : ''}>${l}</option>`)}</select></label>` : ''}
             <button class="btn pri" data-act="approve" style="align-self:end">Godkänn och bokför <kbd style="background:transparent;color:inherit">⌘↵</kbd></button>
             <button class="btn" data-act="ask-customer" style="align-self:end">Fråga kunden</button>
             <button class="btn danger" data-act="reject" style="align-self:end">Avvisa</button></div>`
@@ -330,7 +337,7 @@ async function viewInvoice(clientId, id) {
         ${questionsCard(t.questions, clientId)}
 
         ${booking ? h`<div class="card"><h2>Bokning i ${c?.ledger_connected ? 'Fortnox' : 'huvudboken'}</h2>
-          <p style="margin:0">${booking.state === 'booked' ? h`Bokförd${booking.ledger_ref?.givenNumber ? h` som leverantörsfaktura ${booking.ledger_ref.givenNumber}` : ''}.` : h`Läge: ${booking.state}`}
+          <p style="margin:0">${booking.state === 'booked' ? h`Bokförd${booking.ledger_ref?.givenNumber ? h` som leverantörsfaktura ${booking.ledger_ref.givenNumber}` : booking.ledger_ref?.series ? h` som verifikation ${booking.ledger_ref.series} ${booking.ledger_ref.number}` : ''}.` : h`Läge: ${booking.state}`}
           <span class="small mut">Vårt id ${booking.marker}</span></p>${booking.last_error ? h`<p class="err">${booking.last_error}</p>` : ''}</div>` : ''}
 
         <div class="card"><h2>Händelser</h2><ul class="chain">${t.log.map((e) => h`<li class="${/block|fail|reject/.test(e.action) ? 'warn' : ''}"><b style="font-weight:500">${e.action}</b> <span class="mut small">${e.actor} · ${when(e.at)}</span></li>`)}</ul>
@@ -348,7 +355,8 @@ async function viewInvoice(clientId, id) {
   };
   const approve = () => act('approve', async () => {
     const a = $('#acct')?.value.trim();
-    await api('POST', `/clients/${clientId}/proposals/${p.id}/approve`, { expectedVersion: inv.version, ...(a ? { account: Number(a) } : {}) });
+    const pw = $('#paid')?.value;
+    await api('POST', `/clients/${clientId}/proposals/${p.id}/approve`, { expectedVersion: inv.version, ...(a ? { account: Number(a) } : {}), ...(pw && pw !== inv.paid_with ? { paidWith: pw } : {}) });
     toast(a && lines[0] && Number(a) !== lines[0].account ? `Godkänd med konto ${a}. Ändringen är noterad för regelgranskning.` : 'Godkänd. Bokförs nu.');
     await refreshMe(); go('#/');
   });
@@ -487,8 +495,13 @@ async function viewSuppliers(clientId) {
   const c = client(clientId);
   const s = await api('GET', `/clients/${clientId}/suppliers`);
   const me = S.me.id;
+  // Egen regel: i ensamläge får man godkänna den när historiken räcker, annars aldrig.
+  const ownBlock = (x) => !s.soloMode
+    ? 'Du föreslog regeln. En kollega måste godkänna den.'
+    : x.history < s.soloMinHistory ? `Ensamläge: ${x.history} av ${s.soloMinHistory} bokförda underlag på regelns konto. Godkänn några för hand först.`
+    : null;
   shell(h`<div class="fadein">
-    <div class="top"><div><h1>Leverantörer och regler</h1><div class="sub">${c?.name} · En regel blir automatisk först när en kollega godkänt den</div></div>
+    <div class="top"><div><h1>Leverantörer och regler</h1><div class="sub">${c?.name} · ${s.soloMode ? `Ensamläge: din egen regel kan bli automatisk när ${s.soloMinHistory} underlag bokförts på samma konto` : 'En regel blir automatisk först när en kollega godkänt den'}</div></div>
       <div class="tools"><button class="btn" data-act="new-sup">Ny leverantör</button></div></div>
     ${s.items.length ? h`<div class="card scroll" style="padding:4px 8px"><table class="stack"><thead><tr><th>Leverantör</th><th>Bankgiro</th><th>Regel</th><th>Läge</th><th class="num">Bokförda</th><th></th></tr></thead>
       <tbody>${s.items.map((x) => {
@@ -500,7 +513,8 @@ async function viewSuppliers(clientId) {
           <td data-l="Läge">${v ? chip([MODE[v.mode], v.mode === 'auto' ? 'ok' : v.mode === 'paused' ? 'mut' : 'review']) : ''}</td>
           <td data-l="Bokförda" class="num">${x.booked}</td>
           <td data-l=""><div class="acts" style="justify-content:flex-end">
-            ${pending ? h`<button class="btn" data-act="approve-rule" data-id="${v.id}" ${v.proposed_by === me ? new Raw('disabled title="Du föreslog regeln. En kollega måste godkänna den."') : ''}>Godkänn som automatisk</button>` : ''}
+            ${pending ? h`<button class="btn" data-act="approve-rule" data-id="${v.id}" ${v.proposed_by === me && ownBlock(x) ? h`disabled title="${ownBlock(x)}"` : ''}>Godkänn som automatisk</button>
+              ${v.proposed_by === me && s.soloMode ? h`<span class="small mut">${x.history} av ${s.soloMinHistory}</span>` : ''}` : ''}
             <button class="btn" data-act="new-rule" data-id="${x.id}" data-name="${x.name}" data-acct="${v?.account ?? ''}" data-vat="${v?.vat_rate ?? 25}">${v ? 'Ändra regel' : 'Skapa regel'}</button></div></td></tr>`;
       })}</tbody></table></div>`
       : h`<div class="card empty">Inga leverantörer än. De läggs upp från fakturorna i kön.</div>`}</div>`, `#/k/${clientId}/leverantorer`);
@@ -529,6 +543,55 @@ async function viewSuppliers(clientId) {
     try { await api('POST', `/clients/${clientId}/suppliers`, { name: r.name, orgnr: r.orgnr, ...(r.bankgiro ? { bankgiro: r.bankgiro } : {}) }); route(); } catch (e) { fail(e); }
   };
   S.view = null;
+}
+
+/* ---------- Bolagets inställningar ---------- */
+async function viewSettings(clientId) {
+  const c = client(clientId);
+  if (!c) throw new Error('Klienten finns inte eller du saknar behörighet');
+  const st = await api('GET', `/clients/${clientId}/settings`);
+  const num = (name, label, v, hint) => h`<label class="f">${label}<input class="in" name="${name}" value="${v}" inputmode="numeric" required>${hint ? h`<span class="small mut">${hint}</span>` : ''}</label>`;
+  shell(h`<div class="fadein">
+    <div class="top"><div><h1>Inställningar</h1><div class="sub">${c.name} · Varje ändring sparas i loggen med värdet före och efter</div></div></div>
+    <form id="sf" class="stack3" style="max-width:640px">
+      <div class="card stack3"><h2 style="margin:0">Kvitton</h2>
+        <p class="small mut" style="margin:0">Ett kvitto bokförs som en verifikation: kostnad och ingående moms mot kontot det betalades från.</p>
+        <label class="f">Betalt med, om inget annat anges<select class="in" name="receipt_paid_with_default">
+          ${Object.entries(PAID).map(([v, l]) => h`<option value="${v}" ${v === st.receipt_paid_with_default ? new Raw('selected') : ''}>${l}</option>`)}</select></label>
+        <div class="grid2">
+          ${num('company_card_account', 'Konto för företagskortet', st.company_card_account, '1930 om kortet dras från företagskontot')}
+          ${num('own_money_account', 'Konto för utlägg', st.own_money_account, 'Skuld till ägaren, ofta 2893')}
+        </div>
+        <label class="f" style="max-width:200px">Verifikationsserie<input class="in" name="receipt_series" value="${st.receipt_series}" maxlength="2" required></label>
+      </div>
+      <div class="card stack3"><h2 style="margin:0">Automatik</h2>
+        ${num('auto_limit_kr', 'Högsta belopp som bokförs automatiskt, kr', krShort.format(st.auto_limit_ore / 100), 'Allt över gränsen granskas, oavsett regel')}
+        <label class="chkrow"><input type="checkbox" name="solo_mode" ${st.solo_mode ? new Raw('checked') : ''}>
+          <span><b style="font-weight:500">Ensamläge</b><br><span class="small mut">För ett bolag där ägaren sköter bokföringen själv. Du får godkänna din egen regel som automatisk när den har en beloppsgräns och tre underlag från leverantören har bokförts för hand på samma konto. Annars krävs en kollega.</span></span></label>
+      </div>
+      <div class="acts"><button class="btn pri">Spara</button><span class="small mut" id="sm" role="status"></span></div>
+    </form></div>`, `#/k/${clientId}/installningar`);
+  $('#sf').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    const toInt = (k) => Number(String(f.get(k)).replace(/\s/g, ''));
+    const body = {
+      receipt_paid_with_default: f.get('receipt_paid_with_default'),
+      company_card_account: toInt('company_card_account'),
+      own_money_account: toInt('own_money_account'),
+      receipt_series: String(f.get('receipt_series')).trim().toUpperCase(),
+      auto_limit_ore: Math.round(Number(String(f.get('auto_limit_kr')).replace(/\s/g, '').replace(',', '.')) * 100),
+      solo_mode: f.get('solo_mode') === 'on',
+    };
+    // Skicka bara det som ändrats, så att loggen visar just det.
+    const changed = Object.fromEntries(Object.entries(body).filter(([k, v]) => st[k] !== v));
+    if (!Object.keys(changed).length) { $('#sm').textContent = 'Inget att spara.'; return; }
+    try {
+      await api('PATCH', `/clients/${clientId}/settings`, changed);
+      toast('Inställningarna är sparade.');
+      route();
+    } catch (err) { fail(err); }
+  };
 }
 
 /* ---------- Frågor till kunden (byråns sida) ---------- */
@@ -657,18 +720,26 @@ async function viewCustomer(clientId) {
     ? h`Faktura ${q.invoice_no} från ${q.supplier_name}${q.total_ore != null ? h` · ${money(q.total_ore, q.currency)}` : ''}`
     : q.filename ? h`${q.filename}` : h`Ett underlag`;
   const fileLink = (docId) => `/kund/${clientId}/documents/${docId}/file`;
+  // Betalsättet kommer ihåg det kunden valde senast, annars bolagets standard.
+  const payKey = `bok.paid.${clientId}`;
+  const paid = localStorage.getItem(payKey) || k.client.receipt_paid_with_default || 'company_card';
+  const pay = h`<div class="seg" role="radiogroup" aria-label="Kvittot betalades med">
+      <label><input type="radio" name="paid" value="company_card" ${paid === 'company_card' ? new Raw('checked') : ''}><span>Företagskort</span></label>
+      <label><input type="radio" name="paid" value="own_money" ${paid === 'own_money' ? new Raw('checked') : ''}><span>Eget kort (utlägg)</span></label></div>`;
 
   kshell(h`<div class="fadein kcol">
     <div><h1>Hej ${first}</h1><div class="sub">${k.client.name} · Bokföringen sköts av ${k.client.firm_name}</div></div>
 
     ${touch ? h`<div class="card kup"><b style="font-size:17px">Lägg in kvitto eller faktura</b>
         <span class="small mut">Fota kvittot eller välj en PDF. Vi läser av det och bokför det som är tydligt.</span>
+        <span class="small mut" style="margin-top:6px">Kvittot betalades med</span>${pay}
         <div class="kbtns"><label class="btn pri" for="cam">Fota kvitto</label><label class="btn" for="file">Välj fil</label></div>
         <input type="file" id="cam" accept="image/*" capture="environment" hidden><input type="file" id="file" multiple accept="application/pdf,image/*" hidden></div>`
       : h`<label class="drop kdrop" id="drop">
         <span class="big" aria-hidden="true">+</span><b style="font-size:17px">Lägg in kvitto eller faktura</b>
         <span class="small mut">Dra hit filer eller klicka för att välja. Vi läser av det och bokför det som är tydligt.</span>
-        <input type="file" id="file" multiple accept="application/pdf,image/*" hidden></label>`}
+        <input type="file" id="file" multiple accept="application/pdf,image/*" hidden></label>
+        <div class="acts" style="justify-content:center"><span class="small mut">Kvitton betalades med</span>${pay}</div>`}
     <div id="ups" class="stack3" aria-live="polite"></div>
 
     <section>
@@ -696,14 +767,16 @@ async function viewCustomer(clientId) {
     </section>
   </div>`);
 
+  const paidWith = () => document.querySelector('input[name=paid]:checked')?.value || paid;
+  document.querySelectorAll('input[name=paid]').forEach((r) => (r.onchange = () => localStorage.setItem(payKey, r.value)));
   const drop = $('#drop');
   if (drop) {
     drop.ondragover = (e) => { e.preventDefault(); drop.classList.add('over'); };
     drop.ondragleave = () => drop.classList.remove('over');
-    drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove('over'); customerUpload(clientId, [...e.dataTransfer.files], 'upload'); };
+    drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove('over'); customerUpload(clientId, [...e.dataTransfer.files], 'upload', paidWith()); };
   }
-  $('#file').onchange = (e) => customerUpload(clientId, [...e.target.files], 'upload');
-  if ($('#cam')) $('#cam').onchange = (e) => customerUpload(clientId, [...e.target.files], 'photo');
+  $('#file').onchange = (e) => customerUpload(clientId, [...e.target.files], 'upload', paidWith());
+  if ($('#cam')) $('#cam').onchange = (e) => customerUpload(clientId, [...e.target.files], 'photo', paidWith());
 
   document.querySelectorAll('form[data-q]').forEach((f) => {
     const fi = f.querySelector('[name=file]');
@@ -729,12 +802,12 @@ async function viewCustomer(clientId) {
 }
 
 const readB64 = (f) => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = no; r.readAsDataURL(f); });
-async function sendFile(clientId, f, channel) {
+async function sendFile(clientId, f, channel, paidWith) {
   if (f.size > SIZE_LIMIT) throw new Error(`${f.name} är större än 20 MB`);
-  return api('POST', `/kund/${clientId}/documents`, { filename: f.name, mime: f.type || 'application/pdf', channel, contentBase64: await readB64(f) });
+  return api('POST', `/kund/${clientId}/documents`, { filename: f.name, mime: f.type || 'application/pdf', channel, contentBase64: await readB64(f), ...(paidWith ? { paidWith } : {}) });
 }
 
-async function customerUpload(clientId, files, channel) {
+async function customerUpload(clientId, files, channel, paidWith) {
   const ups = $('#ups');
   for (const f of files) {
     const row = document.createElement('div');
@@ -743,7 +816,7 @@ async function customerUpload(clientId, files, channel) {
     row.innerHTML = val(h`<span class="kt">${f.name}</span><span class="st mut"><span class="spin" style="width:9px;height:9px;border-width:1.5px"></span>Skickar</span>`);
     ups?.append(row);
     try {
-      const r = await sendFile(clientId, f, channel);
+      const r = await sendFile(clientId, f, channel, paidWith);
       row.lastElementChild.outerHTML = val(r.duplicate ? chip(['Fanns redan', 'mut']) : chip(['Mottagen', 'ok']));
     } catch (e) {
       row.lastElementChild.outerHTML = val(chip(['Gick inte', 'block']));

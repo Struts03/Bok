@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { decide } from '../domain/decision.js';
-import type { DecisionContext, InvoiceFacts, Outcome, RuleVersion, VoucherLine } from '../domain/types.js';
-import { assertBalanced, supplierInvoiceLines } from '../domain/voucher.js';
+import type { DecisionContext, InvoiceFacts, Outcome, PaidWith, RuleVersion, VoucherLine } from '../domain/types.js';
+import { assertBalanced, linesFor } from '../domain/voucher.js';
 import { audit, withClients, type Db, type Tx } from '../db/pool.js';
 import type { LedgerPort } from '../ledger/port.js';
 import type { IntentPayload } from '../outbox/worker.js';
@@ -32,6 +32,8 @@ export interface IncomingDocument {
   mime: string;
   channel: 'email' | 'upload' | 'photo' | 'peppol';
   bytes: Buffer;
+  /** För kvitton: hur köpet betalades, om uppladdaren sa det. */
+  paidWith?: PaidWith;
 }
 
 /** Steg 1: spara originalet. Samma fil två gånger ger samma dokument. */
@@ -39,9 +41,9 @@ export async function registerDocument(db: Db, store: DocumentStore, clientId: s
   const { key, sha256 } = await store.put(clientId, d.bytes);
   return withClients(db, [clientId], async (tx) => {
     const ins = await tx.query(
-      `INSERT INTO documents (client_id, sha256, storage_key, filename, mime, size_bytes, channel)
-       VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (client_id, sha256) DO NOTHING RETURNING id`,
-      [clientId, sha256, key, d.filename, d.mime, d.bytes.length, d.channel],
+      `INSERT INTO documents (client_id, sha256, storage_key, filename, mime, size_bytes, channel, paid_with)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (client_id, sha256) DO NOTHING RETURNING id`,
+      [clientId, sha256, key, d.filename, d.mime, d.bytes.length, d.channel, d.paidWith ?? null],
     );
     if (ins.rows[0]) {
       await audit(tx, { clientId, actor, entity: 'document', entityId: ins.rows[0].id, action: 'received', data: { filename: d.filename, sha256 } });
@@ -62,6 +64,8 @@ export interface FieldSource {
   confidence: number;
 }
 
+const DOC_TYPE_BY_KIND = { invoice: 'supplier_invoice', credit_note: 'credit_note', receipt: 'receipt' } as const;
+
 /** Steg 2: spara det tolkningen läst ut, med källa per fält. Stoppar logiska dubbletter. */
 export async function registerInvoice(db: Db, clientId: string, documentId: string, f: InvoiceFacts, sources: FieldSource[], actor: string) {
   return withClients(db, [clientId], async (tx) => {
@@ -71,7 +75,7 @@ export async function registerInvoice(db: Db, clientId: string, documentId: stri
       [clientId, f.supplierOrgnr, kind, f.invoiceNo],
     );
     if (dup.rows[0]) {
-      await tx.query("UPDATE documents SET doc_type = $2 WHERE id = $1", [documentId, kind === 'credit_note' ? 'credit_note' : 'supplier_invoice']);
+      await tx.query("UPDATE documents SET doc_type = $2 WHERE id = $1", [documentId, DOC_TYPE_BY_KIND[kind]]);
       await audit(tx, { clientId, actor, entity: 'document', entityId: documentId, action: 'duplicate_invoice', data: { of: dup.rows[0].id } });
       return { invoiceId: dup.rows[0].id as string, duplicate: true };
     }
@@ -84,7 +88,7 @@ export async function registerInvoice(db: Db, clientId: string, documentId: stri
         f.invoiceDate, f.dueDate ?? null, f.currency, f.netOre, f.vatOre, f.totalOre, f.vatRates, f.buyerOrgnr ?? null, f.bankgiro ?? null, f.ocr ?? null],
     );
     const id = r.rows[0].id as string;
-    await tx.query("UPDATE documents SET doc_type = $2, extraction_status = 'done', extraction_lease_until = NULL WHERE id = $1", [documentId, kind === 'credit_note' ? 'credit_note' : 'supplier_invoice']);
+    await tx.query("UPDATE documents SET doc_type = $2, extraction_status = 'done', extraction_lease_until = NULL WHERE id = $1", [documentId, DOC_TYPE_BY_KIND[kind]]);
     for (const s of sources) {
       await tx.query(
         `INSERT INTO extracted_fields (client_id, invoice_id, name, value, page, bbox, source_text, method, confidence)
@@ -127,9 +131,14 @@ function rowToFacts(inv: Record<string, any>, fields: Array<{ name: string; conf
 export async function propose(db: Db, ledger: LedgerPort, clientId: string, invoiceId: string, actor: string) {
   const lockedThrough = await ledger.lockedThrough();
   return withClients(db, [clientId], async (tx) => {
-    const inv = (await tx.query("SELECT i.*, to_char(i.invoice_date,'YYYY-MM-DD') AS invoice_date, to_char(i.due_date,'YYYY-MM-DD') AS due_date, d.channel FROM invoices i JOIN documents d ON d.id = i.document_id WHERE i.id = $1 FOR UPDATE OF i", [invoiceId])).rows[0];
+    const inv = (await tx.query("SELECT i.*, to_char(i.invoice_date,'YYYY-MM-DD') AS invoice_date, to_char(i.due_date,'YYYY-MM-DD') AS due_date, d.channel, d.paid_with AS doc_paid_with FROM invoices i JOIN documents d ON d.id = i.document_id WHERE i.id = $1 FOR UPDATE OF i", [invoiceId])).rows[0];
     if (!inv) throw new Error('Fakturan finns inte');
-    const client = (await tx.query('SELECT orgnr, auto_limit_ore FROM clients WHERE id = $1', [clientId])).rows[0];
+    const client = (await tx.query('SELECT * FROM clients WHERE id = $1', [clientId])).rows[0];
+    // Kvitto: betalsättet från uppladdningen, annars bolagets standard.
+    if (inv.kind === 'receipt' && !inv.paid_with) {
+      inv.paid_with = inv.doc_paid_with ?? client.receipt_paid_with_default;
+      await tx.query('UPDATE invoices SET paid_with = $2 WHERE id = $1', [invoiceId, inv.paid_with]);
+    }
     const fields = (await tx.query('SELECT name, value, confidence, bbox FROM extracted_fields WHERE invoice_id = $1', [invoiceId])).rows;
     const facts = rowToFacts(inv, fields, inv.channel);
     const supplier = (await tx.query('SELECT id, bankgiro FROM suppliers WHERE client_id = $1 AND orgnr = $2', [clientId, inv.supplier_orgnr])).rows[0];
@@ -148,7 +157,7 @@ export async function propose(db: Db, ledger: LedgerPort, clientId: string, invo
       supplierMedianOre: median != null ? Number(median) : null, minFieldConfidence: 0.9,
     };
     const d = decide(facts, ctx);
-    const lines = rule && facts.currency === 'SEK' && facts.vatRates.length <= 1 ? supplierInvoiceLines(facts, rule.account) : [];
+    const lines = rule && facts.currency === 'SEK' && facts.vatRates.length <= 1 ? linesFor(facts, rule.account, paymentAccount(client, inv.paid_with)) : [];
     const p = await tx.query(
       'INSERT INTO proposals (client_id, invoice_id, rule_version_id, lines, checks, outcome, reasons) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id',
       [clientId, invoiceId, rule?.id ?? null, JSON.stringify(lines), JSON.stringify(d.checks), d.outcome, d.reasons],
@@ -161,7 +170,9 @@ export async function propose(db: Db, ledger: LedgerPort, clientId: string, invo
     }
     let intentId: string | null = null;
     if (d.outcome === 'auto') {
-      intentId = await createSupplierInvoiceIntent(tx, clientId, inv, supplier, lines, proposalId, null);
+      intentId = inv.kind === 'receipt'
+        ? await createReceiptIntent(tx, clientId, inv, client.receipt_series, lines, proposalId, null)
+        : await createSupplierInvoiceIntent(tx, clientId, inv, supplier, lines, proposalId, null);
     }
     return { proposalId, decision: d, intentId };
   });
@@ -176,6 +187,37 @@ async function activeRule(tx: Tx, supplierId: string): Promise<RuleVersion | und
   );
   const v = r.rows[0];
   return v ? { id: v.id, version: v.version, account: v.account, vatRate: Number(v.vat_rate), limitOre: v.limit_ore != null ? Number(v.limit_ore) : null, mode: v.mode } : undefined;
+}
+
+/** Kontot som krediteras för ett kvitto. */
+export function paymentAccount(client: { company_card_account: number; own_money_account: number }, paidWith: PaidWith | null | undefined) {
+  return paidWith === 'own_money' ? client.own_money_account : client.company_card_account;
+}
+
+/** Ett kvitto bokas som en verifikation, med originalet bifogat. */
+async function createReceiptIntent(tx: Tx, clientId: string, inv: Record<string, any>, series: string, lines: VoucherLine[], proposalId: string, approvedBy: string | null) {
+  assertBalanced(lines);
+  const payload: IntentPayload = {
+    documentId: inv.document_id,
+    voucher: {
+      series, transactionDate: inv.invoice_date,
+      description: `Kvitto ${inv.supplier_name || inv.supplier_orgnr}${inv.paid_with === 'own_money' ? ', utlägg' : ''}`.slice(0, 200),
+      lines,
+    },
+  };
+  const marker = newMarker();
+  try {
+    const r = await tx.query(
+      `INSERT INTO booking_intents (client_id, invoice_id, proposal_id, marker, kind, payload, approved_by)
+       VALUES ($1,$2,$3,$4,'voucher',$5,$6) RETURNING id`,
+      [clientId, inv.id, proposalId, marker, JSON.stringify(payload), approvedBy],
+    );
+    await audit(tx, { clientId, actor: approvedBy ?? 'regelmotor', entity: 'booking_intent', entityId: r.rows[0].id, action: 'planned', data: { marker, invoiceId: inv.id } });
+    return r.rows[0].id as string;
+  } catch (e) {
+    if ((e as { code?: string }).code === '23505') throw new ConflictError('Kvittot har redan en aktiv bokning');
+    throw e;
+  }
 }
 
 async function createSupplierInvoiceIntent(tx: Tx, clientId: string, inv: Record<string, any>, supplier: { id: string } | undefined, lines: VoucherLine[], proposalId: string, approvedBy: string | null) {
@@ -210,7 +252,7 @@ async function createSupplierInvoiceIntent(tx: Tx, clientId: string, inv: Record
  * Konsulten godkänner ett förslag. expectedVersion skyddar mot att två konsulter
  * beslutar om samma faktura samtidigt. Ett ändrat konto ändrar aldrig regeln.
  */
-export async function approve(db: Db, user: { id: string; name: string }, clientId: string, proposalId: string, opts: { expectedVersion: number; account?: number }) {
+export async function approve(db: Db, user: { id: string; name: string }, clientId: string, proposalId: string, opts: { expectedVersion: number; account?: number; paidWith?: PaidWith }) {
   return withClients(db, [clientId], async (tx) => {
     const p = (await tx.query('SELECT * FROM proposals WHERE id = $1', [proposalId])).rows[0];
     if (!p) throw new Error('Förslaget finns inte');
@@ -227,14 +269,25 @@ export async function approve(db: Db, user: { id: string; name: string }, client
       throw new ConflictError(`Fakturan har ändrats av någon annan (status ${cur?.status}, version ${cur?.version})`);
     }
     const supplier = inv.supplier_id ? { id: inv.supplier_id as string } : undefined;
+    const receipt = inv.kind === 'receipt';
+    const client = (await tx.query('SELECT * FROM clients WHERE id = $1', [clientId])).rows[0];
+    if (receipt && opts.paidWith && opts.paidWith !== inv.paid_with) {
+      inv.paid_with = opts.paidWith;
+      await tx.query('UPDATE invoices SET paid_with = $2 WHERE id = $1', [inv.id, opts.paidWith]);
+    }
     let lines: VoucherLine[] = p.lines;
-    if (opts.account) {
-      lines = supplierInvoiceLines({ kind: inv.kind, netOre: Number(inv.net_ore), vatOre: Number(inv.vat_ore), totalOre: Number(inv.total_ore) }, opts.account);
+    const cost = opts.account ?? (p.lines as VoucherLine[])[0]?.account;
+    if (cost && (opts.account || (receipt && opts.paidWith))) {
+      lines = linesFor({ kind: inv.kind, netOre: Number(inv.net_ore), vatOre: Number(inv.vat_ore), totalOre: Number(inv.total_ore) }, cost, paymentAccount(client, inv.paid_with));
+    }
+    if (opts.account && opts.account !== p.lines[0]?.account) {
       // Signal till regelgranskningen. Regeln själv ändras inte.
       await audit(tx, { clientId, actor: user.name, entity: 'rule_signal', entityId: inv.supplier_id ?? inv.supplier_orgnr, action: 'account_overridden', data: { proposalId, from: p.lines[0]?.account ?? null, to: opts.account } });
     }
-    if (lines.length === 0) throw new NotAllowedError('Konto saknas. Ange ett konto för fakturan.');
-    const intentId = await createSupplierInvoiceIntent(tx, clientId, inv, supplier, lines, proposalId, user.id);
+    if (lines.length === 0) throw new NotAllowedError(`Konto saknas. Ange ett konto för ${receipt ? 'kvittot' : 'fakturan'}.`);
+    const intentId = receipt
+      ? await createReceiptIntent(tx, clientId, inv, client.receipt_series, lines, proposalId, user.id)
+      : await createSupplierInvoiceIntent(tx, clientId, inv, supplier, lines, proposalId, user.id);
     await audit(tx, { clientId, actor: user.name, entity: 'invoice', entityId: inv.id, action: 'approved', data: { proposalId, intentId } });
     return { intentId };
   });

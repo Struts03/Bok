@@ -23,6 +23,20 @@ export function supplierInvoiceLines(f: Pick<InvoiceFacts, 'kind' | 'netOre' | '
     .filter((l) => l.debitOre !== 0 || l.creditOre !== 0);
 }
 
+/** Kvitto: kostnad och ingående moms mot kontot det betalades från (företagskort eller utlägg). */
+export function receiptLines(f: Pick<InvoiceFacts, 'netOre' | 'vatOre' | 'totalOre'>, costAccount: number, paymentAccount: number): VoucherLine[] {
+  return [
+    { account: costAccount, debitOre: f.netOre, creditOre: 0 },
+    { account: ACCOUNTS.inputVat, debitOre: f.vatOre, creditOre: 0 },
+    { account: paymentAccount, debitOre: 0, creditOre: f.totalOre },
+  ].filter((l) => l.debitOre !== 0 || l.creditOre !== 0);
+}
+
+/** Kontering för en faktura eller ett kvitto med ett kostnadskonto. */
+export function linesFor(f: Pick<InvoiceFacts, 'kind' | 'netOre' | 'vatOre' | 'totalOre'>, costAccount: number, receiptPaymentAccount: number): VoucherLine[] {
+  return f.kind === 'receipt' ? receiptLines(f, costAccount, receiptPaymentAccount) : supplierInvoiceLines(f, costAccount);
+}
+
 export function linesFromRule(f: InvoiceFacts, rule: RuleVersion): VoucherLine[] {
   return supplierInvoiceLines(f, rule.account);
 }

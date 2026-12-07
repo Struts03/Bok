@@ -1,0 +1,118 @@
+# Driftsätta Bok för ett eget bolag
+
+Den här guiden tar dig från koden till automatisk bokföring av ditt eget bolag. Gå steg för steg och låt varje steg gå en tid innan nästa.
+
+## 1. Var den ska köras
+
+Appen är en process (API, webb, tolkning och utkorg) och Postgres. Den behöver:
+
+- en server i EU med Docker,
+- en beständig disk för originalunderlagen och databasen,
+- https, eftersom Fortnox kräver det för inloggningen och sessionskakan bara skickas över https.
+
+**Enklast:** en liten VPS i Sverige eller EU (2 GB minne räcker), Docker Compose från det här repot och Caddy framför för https. Du kan också köra i en containertjänst med EU-region, t.ex. Fly.io i Stockholm. Då behöver du en hanterad Postgres och en beständig volym för `/data/documents`. Vercel passar inte, eftersom utkorgen och tolkningen körs i bakgrunden hela tiden.
+
+## 2. Starta
+
+```bash
+cd backend
+cp .env.example .env
+```
+
+Fyll i `.env`:
+
+| Variabel | Värde |
+|---|---|
+| `POSTGRES_PASSWORD`, `APP_OWNER_PASSWORD`, `APP_USER_PASSWORD` | Långa slumpade värden, t.ex. `openssl rand -hex 24`. Skapas när databasen startar första gången. |
+| `TOKEN_ENC_KEY` | `openssl rand -base64 32`. Krypterar Fortnox-token. Byt den inte senare, annars måste Fortnox kopplas om. |
+| `FORTNOX_CLIENT_ID`, `FORTNOX_CLIENT_SECRET` | Från din app i Fortnox utvecklarportal. |
+| `FORTNOX_REDIRECT_URI` | `https://<din-domän>/oauth/fortnox/callback`. Samma adress ska stå i Fortnox-appen. |
+| `LEDGER` | Tom. `memory` bara för demo. |
+| `SECURE_COOKIES` | `1` (standard). |
+| `LLM_PROVIDER`, `ANTHROPIC_API_KEY` | Se steg 5. Tomt till att börja med. |
+
+```bash
+docker compose up -d --build
+```
+
+Databasens roller skapas av `deploy/init-roles.sh`, och migreringarna körs när appen startar (`MIGRATE_ON_START=1`). Appen kör migreringarna som `app_owner`. Själva arbetet görs som `app_user`, och där gäller radnivåsäkerheten.
+
+Https med Caddy på samma server (`/etc/caddy/Caddyfile`):
+
+```
+bok.dindoman.se {
+  reverse_proxy localhost:3000
+}
+```
+
+## 3. Lägg upp ditt bolag
+
+```bash
+docker compose exec app npx tsx src/scripts/setup.ts --bolag "Mitt Bolag AB" --orgnr 559xxx-xxxx --namn "Ditt Namn" --epost du@exempel.se --gräns 0
+```
+
+Kommandot skapar byrån, bolaget och din användare. Lösenordet skrivs ut en gång, eller tas från `SETUP_PASSWORD` om den är satt. Bolaget startar i **ensamläge**: du får själv godkänna dina regler som automatiska, men först när tre underlag från leverantören har bokförts för hand på samma konto. `--gräns` är högsta belopp i kronor som får bokföras automatiskt. `0` betyder att allt granskas.
+
+Logga in och klicka **Koppla Fortnox** på bolagets sida. Ställ sedan in kvitton under **Inställningar**:
+
+- konto för företagskortet (1930 om kortet dras från företagskontot),
+- konto för utlägg (oftast 2893),
+- verifikationsserie.
+
+## 4. Verifiera mot Fortnox
+
+Allt i `src/fortnox/endpoints.ts` som är markerat `VERIFIERA` är byggt efter dokumentationen men inte provat mot det riktiga API:t. Prova i ett testbolag hos Fortnox innan ditt riktiga bolag kopplas:
+
+1. Koppla, vänta mer än en timme och bokför något. Token har då gått ut och ska förnyas utan att du kopplar om.
+2. Bokför en faktura och ett kvitto. Kontrollera i Fortnox:
+   - att verifikationen balanserar,
+   - att momsen hamnar på 2641,
+   - att filen sitter på verifikationen.
+3. Stoppa appen mitt i en bokning (`docker compose stop app`) och starta igen. Bokningen ska hittas via vårt id och inte skapas två gånger.
+4. Lås en period i Fortnox och bokför ett underlag i den. Det ska stoppas, inte bokas.
+
+## 5. Slå på LLM-tolkningen
+
+Utan LLM läses bara PDF:er med textlager, och de får en enda tolkningsmetod: allt går till granskning. Med LLM jämförs två metoder, och ett underlag där båda är eniga kan bli automatiskt. Foton av kvitton läses bara av LLM. De går därför alltid till granskning, men du slipper skriva in fälten själv.
+
+```
+LLM_PROVIDER=anthropic
+ANTHROPIC_API_KEY=<nyckel från console.anthropic.com>
+```
+
+Starta om med `docker compose up -d`. Underlag som redan tolkats kan tolkas om från underlagets sida.
+
+Gör två saker innan riktiga underlag skickas. Läs Anthropics villkor för personuppgiftsbiträden. Bestäm också var data får behandlas, eftersom kvitton kan innehålla namn.
+
+## 6. Från skuggläge till automatik
+
+| Fas | Inställning | Vad du gör |
+|---|---|---|
+| Skuggläge, 2–4 veckor | `--gräns 0` | Ladda upp allt. Godkänn eller rätta varje förslag. Notera hur ofta förslaget var rätt. |
+| Låg gräns | Gräns 500–1 000 kr | Godkänn regler för återkommande leverantörer (abonnemang, telefon, programvara). Titta igenom det som bokförts automatiskt varje vecka. |
+| Höj | Gräns efter utfall | Höj när ingenting automatiskt har behövt rättas på en månad. |
+
+Gränsen ändras under **Inställningar** och varje ändring loggas med värdet före och efter. Oavsett gräns går de här till granskning:
+
+- representation (6071/6072),
+- nya bankgiron,
+- möjliga dubbletter,
+- negativa kvitton,
+- osäker tolkning.
+
+## 7. Säkerhetskopior och drift
+
+- **Databasen:** `docker compose exec db pg_dump -U postgres bokforing > backup.sql` varje natt, och kopian sparas utanför servern.
+- **Underlagen:** volymen `documents` (`/data/documents`). Säkerhetskopiera den på samma sätt. Originalen ska sparas i sju år enligt bokföringslagen. Lokal disk har inget objektlås, så det här ska bytas mot objektlagring med lås innan andra bolag än ditt eget läggs in.
+- **Hälsa:** `GET /health` svarar `{"ok":true}`. Containern har en healthcheck.
+- **Uppdatering:** `git pull && docker compose up -d --build`. Migreringarna körs vid start.
+
+## Kvar innan andra bolag än ditt eget
+
+Se "Måste göras innan riktiga klientdata" i `README.md`:
+
+- tvåfaktorsinloggning,
+- objektlagring med lås,
+- nyckel i KMS,
+- mätning av tolkningen,
+- avtal med LLM-leverantören.

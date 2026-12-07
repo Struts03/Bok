@@ -1,0 +1,45 @@
+# Allt på en maskin: Postgres och appen. Lösenord och nycklar läses från .env (se .env.example).
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: bokforing
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?sätt POSTGRES_PASSWORD i .env}
+      APP_OWNER_PASSWORD: ${APP_OWNER_PASSWORD:?sätt APP_OWNER_PASSWORD i .env}
+      APP_USER_PASSWORD: ${APP_USER_PASSWORD:?sätt APP_USER_PASSWORD i .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/init-roles.sh:/docker-entrypoint-initdb.d/10-roles.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d bokforing"]
+      interval: 5s
+      retries: 20
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db: { condition: service_healthy }
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      MIGRATE_ON_START: "1"
+      DATABASE_URL_OWNER: postgres://app_owner:${APP_OWNER_PASSWORD}@db:5432/bokforing
+      DATABASE_URL: postgres://app_user:${APP_USER_PASSWORD}@db:5432/bokforing
+      TOKEN_ENC_KEY: ${TOKEN_ENC_KEY:?sätt TOKEN_ENC_KEY i .env}
+      FORTNOX_CLIENT_ID: ${FORTNOX_CLIENT_ID:-}
+      FORTNOX_CLIENT_SECRET: ${FORTNOX_CLIENT_SECRET:-}
+      FORTNOX_REDIRECT_URI: ${FORTNOX_REDIRECT_URI:-}
+      LLM_PROVIDER: ${LLM_PROVIDER:-}
+      LLM_MODEL: ${LLM_MODEL:-claude-opus-5-5}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      SECURE_COOKIES: ${SECURE_COOKIES:-1}
+      LEDGER: ${LEDGER:-}
+    volumes:
+      - documents:/data/documents
+
+volumes:
+  pgdata:
+  documents:

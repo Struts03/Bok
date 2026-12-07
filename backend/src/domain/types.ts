@@ -4,9 +4,12 @@ export type Outcome = 'auto' | 'ask_customer' | 'consultant' | 'block';
 
 export type Channel = 'email' | 'upload' | 'photo' | 'peppol';
 
-/** Fakta om en faktura som tolkningen har läst ut. Alla belopp i öre. */
+export type PaidWith = 'company_card' | 'own_money';
+
+/** Fakta om en faktura eller ett kvitto som tolkningen har läst ut. Alla belopp i öre. */
 export interface InvoiceFacts {
-  kind: 'invoice' | 'credit_note';
+  /** receipt: kvitto, redan betalt. Bokförs som verifikation mot betalkontot. */
+  kind: 'invoice' | 'credit_note' | 'receipt';
   supplierOrgnr: string;
   supplierName: string;
   invoiceNo: string;

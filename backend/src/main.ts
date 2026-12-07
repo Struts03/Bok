@@ -2,6 +2,7 @@ import { buildApp } from './api/server.js';
 import { AnthropicExtractor } from './extraction/llm.js';
 import { ExtractionWorker } from './extraction/worker.js';
 import { createPool } from './db/pool.js';
+import { migrate } from './db/migrate.js';
 import { FortnoxLedger } from './fortnox/adapter.js';
 import { TokenCipher } from './fortnox/crypto.js';
 import { FortnoxHttp } from './fortnox/http.js';
@@ -18,6 +19,11 @@ function env(name: string): string {
   return v;
 }
 
+// I drift: kör nya migreringar som databasens ägare innan appen startar.
+if (process.env.MIGRATE_ON_START === '1') {
+  const ran = await migrate(env('DATABASE_URL_OWNER'));
+  console.log(ran.length ? `Migreringar: ${ran.join(', ')}` : 'Databasen är uppdaterad');
+}
 const db = createPool(env('DATABASE_URL'));
 const store = new LocalDocumentStore(process.env.DOCUMENT_DIR ?? './data/documents');
 const cipher = new TokenCipher(env('TOKEN_ENC_KEY'));
@@ -60,7 +66,7 @@ const app = buildApp({
 const worker = new OutboxWorker(db, ledgerFor, store);
 
 let running = false;
-setInterval(async () => {
+const timer = setInterval(async () => {
   if (running) return;
   running = true;
   try {
@@ -75,3 +81,14 @@ setInterval(async () => {
 
 const port = Number(process.env.PORT ?? 3000);
 app.listen({ port, host: '0.0.0.0' }).then(() => console.log(`Backend lyssnar på :${port}`));
+
+// Vid omstart: sluta ta nya jobb och vänta på det som pågår. Utkorgen tål avbrott, men det här är snällare.
+for (const sig of ['SIGTERM', 'SIGINT'] as const) {
+  process.once(sig, async () => {
+    clearInterval(timer);
+    for (let i = 0; running && i < 100; i++) await new Promise((r) => setTimeout(r, 100));
+    await app.close();
+    await db.end();
+    process.exit(0);
+  });
+}

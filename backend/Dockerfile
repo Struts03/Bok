@@ -1,0 +1,16 @@
+# Backend för bokföringsautomaten: API, webb, tolkning och utkorg i en process.
+FROM node:22-slim
+ENV NODE_ENV=production
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev && npm cache clean --force
+COPY tsconfig.json ./
+COPY src ./src
+COPY web ./web
+# Originalen sparas här. Montera en beständig volym, annars försvinner de vid omstart.
+RUN mkdir -p /data/documents && chown -R node:node /data
+ENV DOCUMENT_DIR=/data/documents PORT=3000
+USER node
+EXPOSE 3000
+HEALTHCHECK --interval=30s --timeout=5s CMD node -e "fetch('http://localhost:'+process.env.PORT+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+CMD ["npx", "tsx", "src/main.ts"]

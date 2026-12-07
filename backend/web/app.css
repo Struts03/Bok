@@ -198,3 +198,14 @@ textarea.in{resize:vertical;font:inherit;min-height:44px}
 .kr{display:grid;justify-items:end;gap:3px;flex:none;font-size:14px}
 a.krow:hover .kt{text-decoration:underline}
 .inline.nw{flex-wrap:nowrap}.inline.nw .in{flex:1}
+
+/* Betalsätt och inställningar */
+.seg{display:inline-grid;grid-auto-flow:column;grid-auto-columns:1fr;border:1px solid var(--ln);border-radius:999px;padding:3px;background:var(--sf2);gap:2px}
+.seg label{position:relative;cursor:pointer}
+.seg input{position:absolute;opacity:0;inset:0;cursor:pointer}
+.seg span{display:block;text-align:center;padding:7px 12px;border-radius:999px;font-size:14px;color:var(--mut);white-space:nowrap}
+.seg input:checked+span{background:var(--sf);color:var(--ink);font-weight:500;box-shadow:0 0 0 1px var(--ln)}
+.seg input:focus-visible+span{outline:2px solid #8B5CF6;outline-offset:1px}
+.kup .seg{width:100%}
+.chkrow{display:flex;gap:10px;align-items:flex-start;font-size:14px}
+.chkrow input{margin-top:4px;width:16px;height:16px;flex:none}

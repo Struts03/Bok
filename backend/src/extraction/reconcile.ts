@@ -10,7 +10,7 @@ import type { Candidate, DocType, FieldName, MethodResult } from './types.js';
 export type ExtractedFacts = Omit<InvoiceFacts, 'channel' | 'fields'>;
 
 export type ExtractionOutcome =
-  | { kind: 'invoice'; docType: 'supplier_invoice' | 'credit_note'; facts: ExtractedFacts; sources: FieldSource[]; notes: string[] }
+  | { kind: 'invoice'; docType: 'supplier_invoice' | 'credit_note' | 'receipt'; facts: ExtractedFacts; sources: FieldSource[]; notes: string[] }
   | { kind: 'needs_human'; docType: DocType | null; reason: string; sources: FieldSource[]; notes: string[] };
 
 /** Fält som bara en metod hittat får aldrig nå gränsen för automatik (0,9). */
@@ -19,9 +19,9 @@ export const DERIVED_METHOD = 'beräknad';
 
 const AMOUNTS: FieldName[] = ['netOre', 'vatOre', 'totalOre'];
 const REQUIRED: Array<[FieldName, string]> = [['supplierOrgnr', 'säljarens org.nr'], ['invoiceNo', 'fakturanummer'], ['invoiceDate', 'fakturadatum'], ['totalOre', 'belopp att betala'], ['vatOre', 'moms']];
+const RECEIPT_REQUIRED: Array<[FieldName, string]> = [['supplierOrgnr', 'säljarens org.nr'], ['invoiceDate', 'datum'], ['totalOre', 'totalbelopp'], ['vatOre', 'moms']];
 const OTHER_TYPES: Record<string, string> = {
   reminder: 'Betalningspåminnelse. Bokförs inte, men bör kopplas till fakturan den gäller',
-  receipt: 'Kvitto. Kvitton hanteras inte automatiskt ännu',
   customer_invoice: 'Kundfaktura (klienten är säljare). Hanteras inte automatiskt ännu',
   statement: 'Kontoutdrag eller saldobesked',
   contract: 'Avtal, offert eller orderbekräftelse. Inget att bokföra',
@@ -78,7 +78,7 @@ export function reconcile(results: MethodResult[], ctx: { clientOrgnr?: string; 
       : 'Kunde inte avgöra vad det är för dokument';
     return { kind: 'needs_human', docType: null, reason, sources, notes };
   }
-  if (docType !== 'supplier_invoice' && docType !== 'credit_note') {
+  if (docType !== 'supplier_invoice' && docType !== 'credit_note' && docType !== 'receipt') {
     return { kind: 'needs_human', docType, reason: OTHER_TYPES[docType] ?? docType, sources, notes };
   }
 
@@ -96,11 +96,18 @@ export function reconcile(results: MethodResult[], ctx: { clientOrgnr?: string; 
     } else if (Number(chosen.vatOre) === 0) chosen.vatRates = '0';
   }
 
-  const missing = REQUIRED.filter(([k]) => !chosen[k]).map(([, label]) => label);
+  const receipt = docType === 'receipt';
+  const missing = (receipt ? RECEIPT_REQUIRED : REQUIRED).filter(([k]) => !chosen[k]).map(([, label]) => label);
   if (missing.length) return { kind: 'needs_human', docType, reason: `Hittade inte ${missing.join(', ')}`, sources, notes };
+  // Kvitto utan nummer: datum och belopp identifierar det. Samma fil två gånger stoppas redan av kontrollsumman.
+  if (receipt && !chosen.invoiceNo) {
+    chosen.invoiceNo = `${chosen.invoiceDate}/${chosen.totalOre}`;
+    sources.push({ name: 'invoiceNo', value: chosen.invoiceNo, method: DERIVED_METHOD, confidence: SINGLE_METHOD_CAP });
+    notes.push('Kvittonummer saknas, datum och belopp används som id');
+  }
 
   const facts: ExtractedFacts = {
-    kind: docType === 'credit_note' ? 'credit_note' : 'invoice',
+    kind: docType === 'credit_note' ? 'credit_note' : receipt ? 'receipt' : 'invoice',
     supplierOrgnr: chosen.supplierOrgnr!,
     supplierName: chosen.supplierName ?? '',
     invoiceNo: chosen.invoiceNo!,

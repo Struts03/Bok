@@ -14,7 +14,7 @@ import { MemoryLedger } from '../ledger/memory.js';
 import { registerDocument } from '../services/invoices.js';
 import { approveRuleVersion, createSupplier, proposeRuleVersion } from '../services/rules.js';
 import { LocalDocumentStore } from '../storage/documents.js';
-import { invoicePdf as pdfFor, scannedPdf, type InvoiceSpec } from '../../test/fixtures/pdfs.js';
+import { invoicePdf as pdfFor, receiptPdf, scannedPdf, type InvoiceSpec } from '../../test/fixtures/pdfs.js';
 
 const invoicePdf = (o: InvoiceSpec = {}) => pdfFor({ buyerOrgnr: '559100-1002', ...o });
 
@@ -76,6 +76,8 @@ const docs: Array<[string, Buffer]> = [
 ];
 // Kreditfakturan ovan har medvetet fel summa (netto + moms ≠ totalt), för att visa en blockering.
 for (const [filename, bytes] of docs) await registerDocument(db, store, ALFA, { filename, mime: 'application/pdf', channel: 'email', bytes }, 'e-post');
+// Ett kvitto som Anna lagt ut för själv: bokförs som verifikation mot utlägg (2893) när kontot är valt.
+await registerDocument(db, store, ALFA, { filename: 'kvitto_hornets.pdf', mime: 'application/pdf', channel: 'upload', bytes: await receiptPdf(), paidWith: 'own_money' }, ANNA.name);
 
 const ledger = new MemoryLedger();
 const llm = process.env.LLM_PROVIDER === 'anthropic' ? new AnthropicExtractor({ model: process.env.LLM_MODEL || undefined }) : undefined;

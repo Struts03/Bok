@@ -15,9 +15,9 @@ type Extractor = (text: string) => Hit | null;
 const L = (src: string) => new RegExp(`(?<![\\p{L}\\d])(?:${src})(?![\\p{L}])`, 'iu');
 
 const LABELS = {
-  invoiceNo: [L('fakturanummer|fakturanr\\.?|faktura\\s?nr\\.?|fakt\\.?\\s?nr\\.?|invoice\\s?(?:no|number)\\.?')],
+  invoiceNo: [L('fakturanummer|fakturanr\\.?|faktura\\s?nr\\.?|fakt\\.?\\s?nr\\.?|invoice\\s?(?:no|number)\\.?'), L('kvittonummer|kvittonr\\.?|kvitto\\s?nr\\.?|kvitto\\s?#|transaktionsnr\\.?|trans\\.?\\s?nr\\.?')],
   creditFor: [L('avser\\s+faktura(?:nummer|\\s?nr\\.?)?|kreditering\\s+av\\s+faktura|ursprunglig\\s+faktura|krediterar\\s+faktura')],
-  invoiceDate: [L('fakturadatum|fakturadag|invoice\\s?date'), L('datum')],
+  invoiceDate: [L('fakturadatum|fakturadag|invoice\\s?date'), L('köpdatum|datum')],
   dueDate: [L('förfallodatum|förfallodag|förfaller|betalas\\s+senast|sista\\s+betalningsdag|due\\s?date')],
   total: [L('att\\s+betala|summa\\s+att\\s+betala|totalt\\s+att\\s+betala'), L('totalt\\s+inkl\\.?\\s*moms|summa\\s+inkl\\.?\\s*moms|att\\s+erhålla'), L('totalt|total|summa')],
   net: [L('netto|summa\\s+exkl\\.?\\s*moms|belopp\\s+exkl\\.?\\s*moms|totalt\\s+exkl\\.?\\s*moms|exkl\\.?\\s*moms')],

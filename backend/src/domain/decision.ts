@@ -22,6 +22,8 @@ export const OUTCOME_BY_CODE: Record<string, Outcome> = {
   MULTIPLE_VAT_RATES: 'consultant',
   FOREIGN_CURRENCY: 'consultant',
   CREDIT_NOTE: 'consultant',
+  REPRESENTATION: 'consultant',
+  RECEIPT_NEGATIVE: 'consultant',
   OVER_CLIENT_LIMIT: 'consultant',
   OVER_RULE_LIMIT: 'consultant',
   AMOUNT_ANOMALY: 'consultant',
@@ -35,6 +37,12 @@ export const VAT_TOLERANCE_ORE = 100;
 export const ANOMALY_FACTOR = 3;
 
 const KEY_FIELDS = ['supplierOrgnr', 'invoiceNo', 'invoiceDate', 'netOre', 'vatOre', 'totalOre'];
+/** Ett kvitto saknar ofta nummer. Då används datum och belopp, och numret är inget nyckelfält. */
+const RECEIPT_KEY_FIELDS = KEY_FIELDS.filter((k) => k !== 'invoiceNo');
+/** Under den här säkerheten räknas ett fält på ett foto som oläsligt, och kunden får frågan. */
+export const PHOTO_UNREADABLE = 0.7;
+/** Representation: momsavdraget är begränsat, så sådant bokförs aldrig automatiskt. */
+const REPRESENTATION_ACCOUNTS = [6071, 6072];
 
 function onlyDigits(s?: string | null) {
   return (s ?? '').replace(/\D/g, '');
@@ -56,7 +64,8 @@ export function runChecks(f: InvoiceFacts, ctx: DecisionContext): Check[] {
 
   if (f.buyerOrgnr) {
     add('WRONG_BUYER', onlyDigits(f.buyerOrgnr) === onlyDigits(ctx.client.orgnr), `Köpare ${f.buyerOrgnr} är klienten`, `Köpare ${f.buyerOrgnr} är inte klienten (${ctx.client.orgnr})`);
-  } else {
+  } else if (f.kind !== 'receipt') {
+    // Ett kvitto har ingen köpare. En faktura ska ha det.
     c.push({ code: 'BUYER_MISSING', level: 'warn', message: 'Köparens org.nr saknas på fakturan' });
   }
 
@@ -67,27 +76,32 @@ export function runChecks(f: InvoiceFacts, ctx: DecisionContext): Check[] {
     `Summa ${formatSek(f.netOre)} + ${formatSek(f.vatOre)} = ${formatSek(f.totalOre)}`,
     `Netto ${formatSek(f.netOre)} + moms ${formatSek(f.vatOre)} ≠ totalt ${formatSek(f.totalOre)}`);
 
+  const receipt = f.kind === 'receipt';
   const missing = [
-    ['fakturanummer', f.invoiceNo], ['fakturadatum', f.invoiceDate], ['säljarens org.nr', f.supplierOrgnr],
+    ['fakturanummer', receipt ? 'kvitto' : f.invoiceNo], [receipt ? 'datum' : 'fakturadatum', f.invoiceDate], ['säljarens org.nr', f.supplierOrgnr],
     ['säljarens namn', f.supplierName],
   ].filter(([, v]) => !v).map(([n]) => n);
   if (f.currency === 'SEK' && f.vatOre !== 0 && f.vatRates.length === 0) missing.push('momssats');
   add('MISSING_INVOICE_FIELDS', missing.length === 0, 'Uppgifter för momsavdrag finns', `Saknar ${missing.join(', ')}`);
 
-  const weak = f.fields.filter((x) => KEY_FIELDS.includes(x.name) && (!x.hasSource || !x.methodsAgree || x.confidence < ctx.minFieldConfidence));
-  const missingKey = KEY_FIELDS.filter((k) => !f.fields.some((x) => x.name === k));
+  const keys = receipt ? RECEIPT_KEY_FIELDS : KEY_FIELDS;
+  const weak = f.fields.filter((x) => keys.includes(x.name) && (!x.hasSource || !x.methodsAgree || x.confidence < ctx.minFieldConfidence));
+  const missingKey = keys.filter((k) => !f.fields.some((x) => x.name === k));
   const uncertain = weak.length > 0 || missingKey.length > 0;
-  add(f.channel === 'photo' ? 'EXTRACTION_UNCERTAIN_PHOTO' : 'EXTRACTION_UNCERTAIN', !uncertain,
+  // Ett foto som bara är läst av en metod går till granskning. Kunden får frågan först när fotot faktiskt är svårläst.
+  const unreadable = missingKey.length > 0 || weak.some((x) => !x.methodsAgree || x.confidence < PHOTO_UNREADABLE);
+  add(f.channel === 'photo' && unreadable ? 'EXTRACTION_UNCERTAIN_PHOTO' : 'EXTRACTION_UNCERTAIN', !uncertain,
     'Alla nyckelfält har källa och samstämmig tolkning',
     `Osäker tolkning: ${[...weak.map((x) => x.name), ...missingKey].map((n) => FIELD_LABEL[n] ?? n).join(', ')}`);
 
   if (f.kind === 'credit_note') c.push({ code: 'CREDIT_NOTE', level: 'fail', message: 'Kreditfakturor bokförs inte automatiskt ännu' });
+  if (receipt) add('RECEIPT_NEGATIVE', f.totalOre > 0, 'Kvittot gäller ett köp', 'Kvittot har ett negativt belopp (retur)');
 
   add('FOREIGN_CURRENCY', f.currency === 'SEK', 'Valuta SEK', `Valuta ${f.currency}`);
   add('MULTIPLE_VAT_RATES', f.vatRates.length <= 1, 'En momssats', `Flera momssatser: ${f.vatRates.join(', ')} %`);
 
   add('UNKNOWN_SUPPLIER', !!ctx.supplier, 'Leverantören finns i registret', 'Ny leverantör');
-  if (ctx.supplier) {
+  if (ctx.supplier && !receipt) {
     const changed = !!ctx.supplier.bankgiro && !!f.bankgiro && onlyDigits(ctx.supplier.bankgiro) !== onlyDigits(f.bankgiro);
     add('BANK_DETAILS_CHANGED', !changed, 'Bankgiro stämmer med registret', `Bankgiro ${f.bankgiro} skiljer sig från registret (${ctx.supplier.bankgiro})`);
   }
@@ -96,6 +110,7 @@ export function runChecks(f: InvoiceFacts, ctx: DecisionContext): Check[] {
   if (!rule) {
     c.push({ code: 'NO_RULE', level: 'fail', message: 'Ingen godkänd regel för leverantören' });
   } else {
+    if (REPRESENTATION_ACCOUNTS.includes(rule.account)) c.push({ code: 'REPRESENTATION', level: 'fail', message: `Konto ${rule.account} är representation. Momsavdraget är begränsat` });
     add('RULE_NOT_AUTO', rule.mode === 'auto', `Regel v${rule.version} är i läge auto`, `Regel v${rule.version} är i läge ${rule.mode}`);
     const rate = f.vatRates[0] ?? rule.vatRate;
     const expected = vatOn(f.netOre, rule.vatRate);

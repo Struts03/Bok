@@ -1,4 +1,4 @@
-import { audit, withClients, type Db } from '../db/pool.js';
+import { audit, withClients, type Db, type Tx } from '../db/pool.js';
 import type { RuleMode } from '../domain/types.js';
 import { NotAllowedError } from './invoices.js';
 
@@ -38,14 +38,46 @@ export async function proposeRuleVersion(db: Db, user: User, clientId: string, s
   });
 }
 
-/** Godkänner en version och sätter dess läge. Den som föreslog får inte godkänna. */
+/** Ensamläge: så många bokförda underlag med regelns konto krävs innan ägaren får godkänna sin egen regel. */
+export const SOLO_MIN_HISTORY = 3;
+
+/** Bokförda underlag från leverantören där kostnaden hamnade på kontot. Det är beviset för att regeln stämmer. */
+export async function bookedWithAccount(tx: Tx, supplierId: string, account: number): Promise<number> {
+  const r = await tx.query(
+    `SELECT count(DISTINCT i.id)::int AS n FROM invoices i
+     JOIN booking_intents b ON b.invoice_id = i.id AND b.state = 'booked'
+     WHERE i.supplier_id = $1 AND jsonb_path_exists(b.payload, '$.**.lines[*] ? (@.account == $acct && @.debitOre > 0)', jsonb_build_object('acct', $2::int))`,
+    [supplierId, account],
+  );
+  return r.rows[0].n as number;
+}
+
+/**
+ * Godkänner en version och sätter dess läge. Den som föreslog får inte godkänna,
+ * utom i ensamläge: då får ägaren göra en regel automatisk om den har en beloppsgräns och
+ * leverantören redan har SOLO_MIN_HISTORY bokförda underlag på samma konto.
+ */
 export async function approveRuleVersion(db: Db, user: User, clientId: string, ruleVersionId: string, mode: RuleMode) {
   return withClients(db, [clientId], async (tx) => {
-    const cur = (await tx.query('SELECT proposed_by, approved_by FROM rule_versions WHERE id = $1 FOR UPDATE', [ruleVersionId])).rows[0];
+    const cur = (await tx.query(
+      `SELECT v.proposed_by, v.approved_by, v.account, v.limit_ore, r.supplier_id FROM rule_versions v JOIN rules r ON r.id = v.rule_id WHERE v.id = $1 FOR UPDATE OF v`,
+      [ruleVersionId],
+    )).rows[0];
     if (!cur) throw new Error('Regelversionen finns inte');
-    if (cur.proposed_by === user.id) throw new NotAllowedError('Du föreslog regeln. En kollega måste godkänna den.');
     if (cur.approved_by) throw new NotAllowedError('Versionen är redan godkänd. Föreslå en ny version för att ändra den.');
-    await tx.query('UPDATE rule_versions SET approved_by = $2, approved_at = now(), mode = $3 WHERE id = $1', [ruleVersionId, user.id, mode]);
-    await audit(tx, { clientId, actor: user.name, entity: 'rule_version', entityId: ruleVersionId, action: 'approved', data: { mode } });
+    let self = false;
+    if (cur.proposed_by === user.id) {
+      const solo = (await tx.query('SELECT solo_mode FROM clients WHERE id = $1', [clientId])).rows[0]?.solo_mode;
+      if (!solo) throw new NotAllowedError('Du föreslog regeln. En kollega måste godkänna den.');
+      if (mode !== 'auto') throw new NotAllowedError('I ensamläge godkänner man bara för automatik. Andra lägen behöver inget godkännande.');
+      if (cur.limit_ore == null) throw new NotAllowedError('I ensamläge måste regeln ha en beloppsgräns för att bli automatisk.');
+      const n = await bookedWithAccount(tx, cur.supplier_id, cur.account);
+      if (n < SOLO_MIN_HISTORY) {
+        throw new NotAllowedError(`I ensamläge krävs ${SOLO_MIN_HISTORY} bokförda underlag från leverantören på konto ${cur.account} innan regeln blir automatisk. Nu finns ${n}.`);
+      }
+      self = true;
+    }
+    await tx.query('UPDATE rule_versions SET approved_by = $2, approved_at = now(), mode = $3, self_approved = $4 WHERE id = $1', [ruleVersionId, user.id, mode, self]);
+    await audit(tx, { clientId, actor: user.name, entity: 'rule_version', entityId: ruleVersionId, action: self ? 'self_approved' : 'approved', data: { mode } });
   });
 }

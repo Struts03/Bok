@@ -8,7 +8,8 @@
     "migrate": "tsx src/db/migrate.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "demo": "tsx src/scripts/demo.ts"
+    "demo": "tsx src/scripts/demo.ts",
+    "setup": "tsx src/scripts/setup.ts"
   },
   "author": "",
   "license": "ISC",
@@ -17,15 +18,18 @@
     "fastify": "^5.12.8",
     "pdfjs-dist": "^6.5.438",
     "pg": "^8.23.1",
-    "zod": "^4.6.7"
+    "zod": "^4.6.7",
+    "tsx": "^4.23.15"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
     "@types/pg": "^8.23.1",
     "pdf-lib": "^1.17.1",
-    "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   },
-  "type": "module"
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  }
 }

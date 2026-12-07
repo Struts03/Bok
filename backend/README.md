@@ -1,0 +1,102 @@
+# Backend för bokföringsautomaten
+
+Backend: tolkning av PDF:er, domänkärnan, Fortnox-kopplingen och utkorgen som skickar bokningar till Fortnox utan att dubbelboka. All data i tester och exempel är syntetisk.
+
+## Kom igång
+
+Kräver Node 22 och Postgres 16.
+
+```bash
+npm install
+```
+
+```bash
+cp .env.example .env   # fyll i TOKEN_ENC_KEY och Fortnox-uppgifter
+```
+
+```bash
+npm run migrate        # kör som databasens ägare (DATABASE_URL_OWNER)
+```
+
+```bash
+npm start              # API på :3000, tolkning och utkorg var 2:a sekund
+```
+
+```bash
+npm test               # 68 tester: tolkning, domän, Fortnox-HTTP, hela flödet och API
+```
+
+Testerna behöver databasen `bokforing_test` och rollerna `app_owner` (ägare) och `app_user` (appen). Se `test/helpers.ts`.
+
+## Vad som finns
+
+| Del | Fil | Vad den gör |
+|---|---|---|
+| Tolkning | `src/extraction/` | Textlager, svenska fältregler, LLM-steg, avstämning och worker. Se nedan. |
+| Belopp | `src/domain/money.ts` | Allt i öre som heltal. Momsberäkning utan flyttal. |
+| Beslutstabell | `src/domain/decision.ts` | Kontrollerna och utfallen auto, fråga kund, konsult och blockera. Strängaste utfallet vinner. AI-konfidens räcker aldrig ensam. |
+| Verifikationer | `src/domain/voucher.ts` | Kontering för faktura och kreditfaktura, balanskontroll, rättelse som ny verifikation. |
+| Databas | `src/db/migrations/001_init.sql` | Klienter, underlag, fakturor, fält med källa, leverantörer, regler med versioner, förslag, utkorg och logg. RLS per klient. Loggen går inte att ändra. |
+| Tjänster | `src/services/` | Ta emot underlag, registrera faktura, besluta, godkänna, bekräfta bankgiro, regler med fyraögonsprincipen. |
+| Huvudboksport | `src/ledger/port.ts` | Gränssnittet mot huvudboken. Fortnox är första implementationen. |
+| Fortnox | `src/fortnox/` | OAuth per klientbolag, krypterade token med säker förnyelse, rate limit 25 anrop per 5 s, felhantering, adapter. |
+| Utkorg | `src/outbox/worker.ts` | `planned → sending → created → booked`, med `unknown` vid timeout. Söker i Fortnox efter vårt id innan något skickas igen. |
+| API | `src/api/server.ts` | Kö, spårvy, uppladdning, beslut, godkännande, leverantörer, regler, Fortnox-koppling. |
+
+## Tolkning av PDF:er
+
+Ett underlag som laddas upp tolkas av en worker, eller direkt med `POST /clients/:id/documents?extract=now`.
+
+1. **Textlager** (`textlayer.ts`): pdfjs läser texten med position på sidan.
+2. **Regler** (`rules.ts`, metod `textlager`): svenska etiketter som Fakturanummer, Fakturadatum, Förfallodatum, Summa exkl. moms, Moms 25 %, Att betala, Bankgiro, OCR, Org.nr och Momsreg.nr. Värdet läses bredvid eller under etiketten. Org.nr och bankgiro kontrolleras med kontrollsiffran. Dokumenttypen avgörs av rubriken, så att "Vid påminnelse…" i villkoren inte gör fakturan till en påminnelse.
+3. **LLM** (`llm.ts`, metod `llm`): modellen får PDF:en och textlagret och svarar enligt ett schema. Varje värde ska komma med ett ordagrant citat. Citatet söks i textlagret: hittas det får fältet plats i dokumentet, annars ingen källa.
+4. **Avstämning** (`reconcile.ts`): ett fält per metod sparas med värde, sida, ruta, citat och säkerhet. Beslutstabellen kräver sedan att båda metoderna är överens och att fältet har källa.
+
+| Läge | Resultat |
+|---|---|
+| Båda metoderna överens, källa i dokumentet | Kan gå automatiskt om regeln och övriga kontroller tillåter |
+| Bara en metod hittade fältet (t.ex. utan LLM) | Säkerhet högst 0,85, så fakturan går till granskning |
+| Metoderna oense | Granskning, båda värdena syns i spårvyn |
+| Inskannad PDF utan textlager | Utan LLM: till en människa. Med LLM: faktura utan källor, till granskning |
+| Kreditfaktura | Negativa belopp, går till granskning (bokförs inte automatiskt ännu) |
+| Påminnelse, kvitto, kundfaktura, kontoutdrag, avtal | Till en människa med orsak (`GET /queue` → `documents`) |
+| Metoderna oense om dokumenttyp | Till en människa |
+| Tillfälligt fel (t.ex. LLM överbelastad) | Nytt försök med väntan, efter 3 försök `failed` |
+
+Övriga anrop: `POST /clients/:id/documents/:docId/extract` tolkar om, `GET /clients/:id/documents/:docId` visar tolkningen och `…/file` ger originalfilen för att markera var ett fält stod.
+
+LLM-steget slås på med `LLM_PROVIDER=anthropic` och använder Claude Opus 5.5 med reservmodell om modellen avböjer. Det är inte testat mot det riktiga API:t (ingen nyckel i utvecklingsmiljön); testerna använder en simulerad modell. Innan riktiga underlag skickas behövs personuppgiftsbiträdesavtal och ett beslut om var data får behandlas.
+
+Inte gjort än: OCR för inskannade PDF:er och foton (utan LLM), fakturor på flera sidor med radspecifikation, utländska format, kvitton och koppling av påminnelser till sin faktura. Reglerna är bara prövade på syntetiska fakturor. Nästa steg är att köra dem på ett hundratal riktiga, avidentifierade fakturor och mäta träffsäkerheten per fält.
+
+## Hur dubbelbokning undviks
+
+- Samma fil: unik nyckel på klient och SHA-256.
+- Samma faktura i ny fil: unik nyckel på klient, leverantörens org.nr, typ och fakturanummer.
+- Två konsulter samtidigt: versionskontroll på fakturan och unikt index som tillåter högst en aktiv bokning per faktura.
+- Två workers samtidigt: radlås med tidsgräns (`lease_until`).
+- Timeout efter att Fortnox kan ha skapat fakturan: vårt id (`BI-…`) skrivs i Fortnox. Raden blir `unknown` och söks upp. Ett nytt försök görs först efter två sökningar utan träff.
+- Worker som dör mitt i ett anrop: raden står kvar i `sending`, blir `unknown` när låset gått ut och stäms av på samma sätt.
+
+Alla fall ovan har tester i `test/flow.test.ts`.
+
+## Inte verifierat mot Fortnox
+
+Fortnox API har inte gått att nå från utvecklingsmiljön, och det finns inget testbolag ännu. Allt som rör Fortnox format är samlat i `src/fortnox/endpoints.ts` och markerat `VERIFIERA`. Det gäller särskilt:
+
+1. OAuth-adresser, scopenamn, livslängd för token och om refresh-token roterar.
+2. Om raderna för 2440 och 2641 ska skickas med när en leverantörsfaktura skapas.
+3. Filterparametrar för att söka leverantörsfakturor och verifikationer.
+4. Att `Comments` och `Description` går att skriva och läsa, så att vårt id kan hittas.
+5. Filuppladdning till inkorgen och kopplingen till faktura eller verifikation.
+6. Läsning av låst period.
+
+Adaptern är testad mot en simulerad Fortnox (`test/fortnox-http.test.ts` och `FakeLedger` i `test/helpers.ts`), inte mot den riktiga.
+
+## Måste göras innan riktiga klientdata
+
+- Riktig inloggning. API:t läser i dag användaren från rubriken `x-user-id`, vilket bara duger i utveckling.
+- Objektlagring i EU med objektlås i stället för lokal disk.
+- Nyckel i KMS i stället för `TOKEN_ENC_KEY`.
+- Mätning av tolkningen på riktiga fakturor innan något går automatiskt.
+- Avtal för LLM-leverantören.

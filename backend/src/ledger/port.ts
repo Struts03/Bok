@@ -1,0 +1,76 @@
+import type { Ore } from '../domain/money.js';
+import type { VoucherLine } from '../domain/types.js';
+
+/**
+ * Gränssnittet mot huvudboken. Fortnox är den första implementationen.
+ * Resten av systemet känner bara till det här gränssnittet, så att en annan
+ * huvudbok (eller en egen) kan kopplas in senare utan att flödet byggs om.
+ */
+
+export interface SupplierRef {
+  orgnr: string;
+  name: string;
+  bankgiro?: string | null;
+  ledgerSupplierNo?: string | null;
+}
+
+export interface SupplierInvoicePayload {
+  supplier: SupplierRef;
+  invoiceNo: string;
+  invoiceDate: string;
+  dueDate?: string | null;
+  currency: string;
+  totalOre: Ore;
+  vatOre: Ore;
+  ocr?: string | null;
+  lines: VoucherLine[];
+}
+
+export interface VoucherPayload {
+  series: string;
+  transactionDate: string;
+  description: string;
+  lines: VoucherLine[];
+}
+
+export type LedgerRef =
+  | { kind: 'supplier_invoice'; givenNumber: string; supplierNo: string }
+  | { kind: 'voucher'; series: string; number: number; year: number };
+
+export interface FileToAttach {
+  filename: string;
+  mime: string;
+  bytes: Buffer;
+}
+
+/** Huvudboken sa tydligt nej. Inget skapades, så det är säkert att visa felet för en människa. */
+export class LedgerRejected extends Error {
+  constructor(message: string, readonly code?: string) {
+    super(message);
+    this.name = 'LedgerRejected';
+  }
+}
+
+/** Vi vet inte om anropet gick igenom (timeout, nätverksfel, 5xx). Får aldrig skickas om blint. */
+export class LedgerUncertain extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'LedgerUncertain';
+  }
+}
+
+export interface LedgerPort {
+  /** Leverantörens nummer i huvudboken. Skapar leverantören om den saknas. */
+  ensureSupplier(s: SupplierRef): Promise<string>;
+  /** Skapar en leverantörsfaktura. Inte idempotent: får bara anropas en gång per marker. */
+  createSupplierInvoice(p: SupplierInvoicePayload, supplierNo: string, marker: string): Promise<LedgerRef>;
+  /** Letar efter en tidigare skapad leverantörsfaktura, t.ex. efter en timeout. */
+  findSupplierInvoice(p: SupplierInvoicePayload, supplierNo: string, marker: string): Promise<LedgerRef | null>;
+  /** Bokför leverantörsfakturan. Idempotent: gör inget om den redan är bokförd. */
+  bookkeepSupplierInvoice(ref: LedgerRef): Promise<void>;
+  createVoucher(p: VoucherPayload, marker: string): Promise<LedgerRef>;
+  findVoucher(p: VoucherPayload, marker: string): Promise<LedgerRef | null>;
+  attachFile(ref: LedgerRef, file: FileToAttach): Promise<void>;
+  /** Sista låsta datum (inklusive), eller null om inget är låst. */
+  lockedThrough(): Promise<string | null>;
+}

@@ -1,0 +1,474 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bokföringsautomat prototyp</title>
+<meta name="claude:search" content="Klickbar prototyp av en arbetsyta för redovisningskonsulter där underlag bokförs automatiskt i Fortnox och bara undantag hamnar i en kö. Konsulten granskar fakturor bredvid originalet, ser varför en kontering föreslogs och följer varje verifikation till sitt underlag. Innehåller också en enkel kundapp för att lägga in kvitton och svara på frågor. Lugn, ljus design i stil med ett modernt B2B-verktyg, med syntetisk data.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a calm, dense tool for accountants, Swedish microcopy
+   IDEA the consultant's exception desk next to Fortnox: the queue is home, verifications look like Fortnox
+   PICTURE the queue itself, and the source document beside its proposed voucher
+   COLOUR warm off-white ground, near-black ink, status red/amber/green only, orange→violet only on AI
+   TYPE Inter 600 headings with tight tracking, tabular figures
+   LAYOUT sidebar + main on laptop; top nav and stacked panes below 760px */
+:root{color-scheme:light dark;
+--bg:light-dark(#FAF9F7,#121211);--sf:light-dark(#FFFFFF,#1B1B1A);--sf2:light-dark(#F4F2EE,#232321);
+--ln:light-dark(#ECEAE6,#2D2C2A);--ink:light-dark(#141414,#F1EFEB);--mut:light-dark(#6E6A63,#A39F97);
+--red:light-dark(#C23A2B,#F0786A);--redb:light-dark(#FBECEA,#3A1E1B);--amb:light-dark(#9A6A12,#E3B45A);--ambb:light-dark(#FBF3E2,#352B17);
+--grn:light-dark(#2F7D4F,#6CCB92);--grnb:light-dark(#E8F4EC,#17301F);--hl:light-dark(#FFF1C2,#4A3D12);
+--ai:linear-gradient(90deg,#F97316,#8B5CF6)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid #8B5CF6;outline-offset:2px}
+.app{display:grid;grid-template-columns:232px minmax(0,1fr);height:100%}
+nav.side{border-right:1px solid var(--ln);padding:18px 12px;display:flex;flex-direction:column;gap:2px;overflow-y:auto;background:var(--bg)}
+.brand{display:flex;align-items:center;gap:8px;font-weight:600;padding:4px 10px 14px;letter-spacing:-.01em}
+.brand i{width:22px;height:22px;border-radius:7px;background:var(--ink);display:inline-block;position:relative}
+.brand i::after{content:"";position:absolute;inset:6px;border-radius:3px;background:var(--bg)}
+.grp{font-size:12.5px;color:var(--mut);padding:14px 10px 4px}
+.nl{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:9px;color:var(--ink);text-decoration:none;font-size:14px}
+.nl:hover{background:var(--sf2)}
+.nl.on{background:var(--sf);box-shadow:0 0 0 1px var(--ln)}
+.nl b{font-weight:500;font-size:12px;color:var(--mut);font-variant-numeric:tabular-nums}
+.nl .dot{width:7px;height:7px;border-radius:50%;background:var(--red)}
+.who{margin-top:auto;padding:12px 10px 0;border-top:1px solid var(--ln);font-size:13px;color:var(--mut)}
+main{overflow-y:auto;padding:22px clamp(16px,3vw,36px) 80px}
+.top{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;justify-content:space-between;margin-bottom:18px}
+h1{font-size:clamp(24px,3vw,30px);line-height:1.1;letter-spacing:-.025em;font-weight:600;margin:0}
+h2{font-size:17px;letter-spacing:-.01em;font-weight:600;margin:0 0 10px}
+.sub{color:var(--mut);font-size:13.5px}
+.live{display:inline-flex;align-items:center;gap:7px;font-size:13px;color:var(--mut)}
+.live i{width:8px;height:8px;border-radius:50%;background:var(--grn);animation:pulse 2s infinite}
+@keyframes pulse{0%,100%{box-shadow:0 0 0 0 color-mix(in srgb,var(--grn) 50%,transparent)}50%{box-shadow:0 0 0 5px transparent}}
+.tools{display:flex;gap:8px;flex-wrap:wrap}
+.btn{border:1px solid var(--ln);background:var(--sf);border-radius:999px;padding:8px 14px;font-size:14px;min-height:38px;display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+.btn:hover{border-color:var(--mut)}
+.btn.pri{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn.danger{color:var(--red)}
+.btn.ai{border:1px solid transparent;background:linear-gradient(var(--sf),var(--sf)) padding-box,var(--ai) border-box}
+.btn[disabled]{opacity:.45;cursor:not-allowed}
+kbd{font:11px/1 Inter,sans-serif;border:1px solid var(--ln);border-bottom-width:2px;border-radius:5px;padding:2px 5px;color:var(--mut);background:var(--sf)}
+.card{background:var(--sf);border:1px solid var(--ln);border-radius:14px;padding:16px}
+.aic{border:1px solid transparent;background:linear-gradient(var(--sf),var(--sf)) padding-box,var(--ai) border-box;border-radius:14px;padding:16px 18px;display:grid;gap:12px}
+.spark{display:inline-block;background:var(--ai);-webkit-background-clip:text;background-clip:text;color:transparent;font-weight:600}
+.aic p{margin:0;font-size:15.5px;max-width:75ch}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:14px 0 22px}
+.kpi .n{font-size:28px;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums;line-height:1.15}
+.kpi .n small{font-size:14px;color:var(--mut);font-weight:500}
+.kpi .l{font-size:13.5px}.kpi .c{font-size:12.5px;color:var(--mut)}
+.prog{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--mut)}
+.bar{height:6px;border-radius:9px;background:var(--sf2);overflow:hidden;flex:1;min-width:60px}
+.bar i{display:block;height:100%;background:var(--ink);border-radius:9px;transition:width .5s}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{font-weight:500;color:var(--mut);font-size:12.5px;text-align:left;padding:8px 10px;border-bottom:1px solid var(--ln);white-space:nowrap}
+td{padding:10px;border-bottom:1px solid var(--ln);vertical-align:top}
+.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+tr.row{cursor:pointer}
+tr.row:hover td{background:var(--sf2)}
+tr.row.sel td{background:color-mix(in srgb,var(--sf2) 70%,var(--hl))}
+.st{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:500;padding:2px 8px;border-radius:999px;white-space:nowrap}
+.st.block{color:var(--red);background:var(--redb)}.st.review{color:var(--amb);background:var(--ambb)}.st.ok{color:var(--grn);background:var(--grnb)}
+.st.mut{color:var(--mut);background:var(--sf2)}
+.st i{width:6px;height:6px;border-radius:50%;background:currentColor}
+.mut{color:var(--mut)}.small{font-size:13px}
+.hint{display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;color:var(--mut);margin-top:10px}
+.detail{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.05fr);gap:18px;align-items:start}
+.paperw{position:sticky;top:0;background:var(--sf2);border-radius:14px;padding:18px;border:1px solid var(--ln)}
+.paper{background:#fff;color:#1d1d1b;border-radius:4px;padding:26px 26px 30px;box-shadow:0 1px 2px rgba(0,0,0,.08),0 8px 24px rgba(0,0,0,.06);font-size:12.5px;line-height:1.45;max-width:560px;margin:0 auto}
+.paper.rc{max-width:300px;text-align:center;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
+.paper .pt{font-size:22px;font-weight:600;letter-spacing:-.02em;margin:18px 0 10px}
+.paper .pg{display:grid;grid-template-columns:1fr 1fr;gap:4px 18px;margin-bottom:16px}
+.paper table{font-size:12px}.paper th{color:#777;border-color:#e5e5e5}.paper td{border-color:#eee;padding:6px 8px}
+.paper .tot{margin-left:auto;width:min(260px,100%);display:grid;grid-template-columns:1fr auto;gap:3px 12px;margin-top:10px}
+.paper .tot b{font-size:14px}
+.paper .foot{border-top:1px solid #e5e5e5;margin-top:22px;padding-top:10px;color:#666;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
+[data-f]{border-radius:3px;transition:background .15s,box-shadow .15s}
+[data-f].hl{background:#FFE59A;box-shadow:0 0 0 3px #FFE59A}
+.flds{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:0;font-size:14px}
+.flds>div{padding:7px 4px;border-bottom:1px solid var(--ln)}
+.fr{display:contents;cursor:pointer}
+.fr:hover>div,.fr.hl>div{background:var(--hl)}
+.chk{list-style:none;margin:0;padding:0;display:grid;gap:6px;font-size:14px}
+.chk li{display:flex;gap:9px;align-items:flex-start}
+.chk .ic{flex:none;width:18px;height:18px;border-radius:50%;display:grid;place-items:center;font-size:11px;font-weight:600;margin-top:1px}
+.ic.ok{background:var(--grnb);color:var(--grn)}.ic.warn{background:var(--ambb);color:var(--amb)}.ic.fail{background:var(--redb);color:var(--red)}
+.ver td,.ver th{padding:7px 8px}
+.ver{table-layout:fixed}.ver th:first-child{width:56%}
+.ver select{border:1px solid var(--ln);background:var(--sf);border-radius:7px;padding:4px 6px;font-size:14px;width:100%;text-overflow:ellipsis}
+.stack3{display:grid;gap:14px}
+.conf{display:flex;align-items:center;gap:10px;font-size:13px}
+.conf .bar i{background:var(--ai)}
+.note{font-size:13px;padding:9px 12px;border-radius:10px;background:var(--ambb);color:var(--amb)}
+.acts{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.back{border:0;background:none;color:var(--mut);padding:6px 0;font-size:14px;display:inline-flex;gap:6px;align-items:center}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}
+.chain{list-style:none;margin:0;padding:0;position:relative}
+.chain li{position:relative;padding:0 0 14px 22px;font-size:14px}
+.chain li::before{content:"";position:absolute;left:5px;top:7px;width:9px;height:9px;border-radius:50%;background:var(--sf);border:2px solid var(--ink)}
+.chain li::after{content:"";position:absolute;left:10px;top:18px;bottom:0;width:1px;background:var(--ln)}
+.chain li:last-child::after{display:none}
+.chain li.warn::before{border-color:var(--amb)}
+.chip{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;border:1px solid var(--ln);border-radius:999px;padding:2px 9px;background:var(--sf);white-space:nowrap}
+.toasts{position:fixed;right:16px;bottom:16px;display:grid;gap:8px;z-index:50;max-width:min(420px,calc(100vw - 32px))}
+.toast{background:var(--ink);color:var(--bg);border-radius:12px;padding:11px 14px;font-size:14px;display:flex;gap:12px;align-items:center;justify-content:space-between;animation:tin .25s ease-out}
+.toast button{background:none;border:0;color:inherit;text-decoration:underline;padding:0}
+@keyframes tin{from{opacity:0;transform:translateY(8px)}}
+.ov{position:fixed;inset:0;background:rgba(20,20,20,.35);display:none;z-index:40;align-items:flex-start;justify-content:center;padding:10vh 16px}
+.ov.on{display:flex}
+.dlg{background:var(--sf);border:1px solid var(--ln);border-radius:16px;width:min(560px,100%);padding:16px;box-shadow:0 20px 60px rgba(0,0,0,.2)}
+.dlg input[type=text]{width:100%;border:1px solid var(--ln);background:var(--bg);border-radius:10px;padding:10px 12px;font-size:16px}
+.pl{list-style:none;margin:10px 0 0;padding:0;max-height:50vh;overflow-y:auto}
+.pl li{padding:9px 10px;border-radius:9px;cursor:pointer;display:flex;justify-content:space-between;gap:10px;font-size:14px}
+.pl li.on,.pl li:hover{background:var(--sf2)}
+.drawer{position:fixed;top:0;right:0;bottom:0;width:min(400px,100vw);background:var(--sf);border-left:1px solid var(--ln);z-index:45;transform:translateX(100%);transition:transform .25s;display:flex;flex-direction:column;padding:16px;gap:12px}
+.drawer.on{transform:none}
+.bub{background:var(--sf2);border-radius:12px;padding:10px 12px;font-size:14px}
+.bub.me{background:var(--ink);color:var(--bg);margin-left:20%}
+.qs{display:flex;flex-wrap:wrap;gap:6px}
+.qs button{border:1px solid var(--ln);background:var(--bg);border-radius:999px;padding:6px 11px;font-size:13px}
+.cust{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:28px;align-items:start}
+.phone{width:min(360px,100%);height:700px;border-radius:44px;background:#0f0f0f;padding:12px;box-shadow:0 20px 50px rgba(0,0,0,.18)}
+.scr{height:100%;border-radius:34px;background:var(--bg);overflow:hidden;display:flex;flex-direction:column}
+.sbar{display:flex;justify-content:space-between;padding:12px 24px 4px;font-size:13px;font-weight:600}
+.pbody{flex:1;overflow-y:auto;padding:10px 18px}
+.ptabs{display:grid;grid-template-columns:repeat(3,1fr);border-top:1px solid var(--ln);background:var(--sf)}
+.ptabs button{border:0;background:none;padding:10px 0 18px;font-size:12.5px;color:var(--mut);display:grid;justify-items:center;gap:3px;position:relative}
+.ptabs button.on{color:var(--ink);font-weight:600}
+.ptabs svg{width:22px;height:22px}
+.ptabs em{position:absolute;top:6px;left:calc(50% + 6px);background:var(--red);color:#fff;font-style:normal;font-size:10.5px;border-radius:9px;padding:0 5px;font-weight:600}
+.drop{display:grid;place-items:center;gap:8px;text-align:center;border:1.5px dashed var(--ln);border-radius:20px;padding:34px 16px;background:var(--sf);cursor:pointer}
+.drop .big{width:64px;height:64px;border-radius:50%;background:var(--ink);color:var(--bg);display:grid;place-items:center;font-size:30px;line-height:1}
+.qcard{background:var(--sf);border:1px solid var(--ln);border-radius:16px;padding:14px;margin-bottom:10px}
+.qcard .opts{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.qcard .opts button{border:1px solid var(--ln);background:var(--bg);border-radius:999px;padding:8px 12px;font-size:13.5px;min-height:38px}
+.ring{width:150px;height:150px;margin:8px auto}
+@media(max-width:1000px){.detail{grid-template-columns:minmax(0,1fr)}.paperw{position:static}.cust{grid-template-columns:minmax(0,1fr)}.phone{margin:0 auto}}
+@media(max-width:760px){.app{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
+nav.side{flex-direction:row;overflow-x:auto;border-right:0;border-bottom:1px solid var(--ln);padding:8px 10px;gap:4px}
+.grp,.who,.brand span{display:none}.brand{padding:4px 6px}.nl{flex:none}
+.hideM{display:none}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:7px 5px}.stack thead{display:none}.stack tr{display:grid;padding-block:8px;border-bottom:1px solid var(--ln)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:3px 4px;text-align:right}.stack td::before{content:attr(data-l);color:var(--mut);text-align:left}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="app">
+<nav class="side" id="nav" aria-label="Huvudmeny"></nav>
+<main id="main" tabindex="-1"><p class="mut">Laddar arbetsytan…</p></main>
+</div>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+<div class="ov" id="pal"><div class="dlg" role="dialog" aria-label="Sök"><input type="text" id="palin" placeholder="Hoppa till klient, underlag, verifikation…" autocomplete="off"><ul class="pl" id="pall"></ul></div></div>
+<div class="ov" id="cfm"><div class="dlg" role="dialog" aria-label="Bekräfta" id="cfmb"></div></div>
+<aside class="drawer" id="ai" aria-label="Fråga AI">
+<div style="display:flex;justify-content:space-between;align-items:center"><span class="spark">✦ Fråga</span><button class="btn" id="aix">Stäng <kbd>Esc</kbd></button></div>
+<div class="small mut">Prototyp: svaren är förberedda utifrån underlaget du har öppet.</div>
+<div id="aim" style="flex:1;overflow-y:auto;display:grid;gap:8px;align-content:start"></div>
+<div class="qs" id="aiq"></div>
+</aside>
+<script>
+{
+const $=s=>document.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const f2=new Intl.NumberFormat('sv-SE',{minimumFractionDigits:2,maximumFractionDigits:2});
+const f0=new Intl.NumberFormat('sv-SE');
+const kr=(n,c)=>f2.format(n)+(c&&c!=='SEK'?' '+c:'');
+const ME='Erik H.',COL='Sara N.';
+const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+const ACC={1930:'Företagskonto',2440:'Leverantörsskulder',2614:'Utgående moms omvänd skattskyldighet 25 %',2641:'Debiterad ingående moms',2645:'Beräknad ingående moms, förvärv från utlandet',4010:'Inköp material och varor',5060:'Städning och renhållning',5410:'Förbrukningsinventarier',6071:'Representation, avdragsgill',6072:'Representation, ej avdragsgill',6110:'Kontorsmateriel',6212:'Mobiltelefon',6540:'IT-tjänster',6550:'Konsultarvoden'};
+const CL={alfa:{n:'Klient Alfa AB',s:'Alfa AB',org:'559100-1001'},beta:{n:'Beta Bygg & Montage AB',s:'Beta Bygg',org:'559100-2002'},gamma:{n:'Gamma Konsult AB',s:'Gamma Konsult',org:'559100-3003'}};
+const NEXT={alfa:{D:124,A:89},beta:{D:311,A:40},gamma:{D:57,A:12}};
+
+const Q=[
+{id:'q1',c:'alfa',kind:'faktura',st:'block',sup:'Nordisk Kontorsservice AB',org:'556000-0001',no:'8812',date:'2026-12-01',due:'2026-12-31',ocr:'88120017',bg:'5555-9876',cur:'SEK',
+ rows:[['Kontorsmaterial, december',10000]],net:10000,vat:2500,vr:25,total:12500,
+ reason:'Bankgirot har ändrats',long:'Fakturan anger bankgiro 5555-9876. Leverantörsregistret har 5555-1234, som använts på de 12 senaste fakturorna. Ändrade betaluppgifter är en vanlig väg för fakturabedrägerier, så fakturan bokförs inte förrän någon bekräftat ändringen.',
+ checks:[['ok','Summa 10 000,00 + 2 500,00 = 12 500,00'],['ok','Moms 25 % av netto'],['ok','Köpare 559100-1001 är Klient Alfa AB'],['ok','Period december är öppen'],['ok','Ingen dubblett på org.nr + fakturanummer'],['fail','Bankgiro 5555-9876 skiljer sig från registret (5555-1234)']],
+ lines:[[6110,10000,0],[2641,2500,0],[2440,0,12500]],rule:'Nordisk Kontorsservice → 6110 · v3 · Auto',hist:'12 av 12 senaste fakturor på 6110',conf:99,act:'bg'},
+{id:'q2',c:'alfa',kind:'kvitto',st:'review',sup:'Restaurang Syd',org:'556700-4410',no:'K-20431',date:'2026-11-26',cur:'SEK',pay:'Kort **** 4821',
+ rows:[['Lunch 4 pers',1200]],net:1200,vat:144,vr:12,total:1344,
+ reason:'Representation',long:'Kunden svarade: "Kundlunch med Hansson & Co, 4 personer (2 från oss)". Representation går alltid till konsult i version 1. Förslaget räknar momsavdrag på högst 300 kr exkl. moms per person, vilket här täcker hela underlaget. Beräkningen ska verifieras mot Skatteverket innan regeln får bli automatisk.',
+ checks:[['ok','Summa 1 200,00 + 144,00 = 1 344,00'],['ok','Moms 12 % (restaurang)'],['ok','Matchar kortköp 26/11 −1 344,00'],['ok','Kundens svar: syfte och 4 deltagare'],['warn','Representation: regeln är i läge Skugga']],
+ lines:[[6072,1200,0],[2641,144,0],[1930,0,1344]],rule:'Representation, måltid (byråmall) · v1 · Skugga',hist:'3 tidigare representationer, alla 6072',conf:96,act:'std',series:'A'},
+{id:'q3',c:'beta',kind:'faktura',st:'review',sup:'Nordbygg Grossist AB',org:'556333-7788',no:'2201',date:'2026-12-02',due:'2027-01-01',ocr:'22010045',bg:'5050-2201',cur:'SEK',
+ rows:[['Gipsskivor 13 mm, 120 st',14400],['Reglar 45×70, 300 lpm',9360],['Skruv och beslag',6800]],net:30560,vat:7640,vr:25,total:38200,
+ reason:'Över beloppsgräns',long:'Allt stämmer mot regeln, men beloppet 38 200,00 är över klientens gräns för automatisk bokföring (25 000,00).',
+ checks:[['ok','Summa 30 560,00 + 7 640,00 = 38 200,00'],['ok','Moms 25 % av netto'],['ok','Köpare 559100-2002 är Beta Bygg & Montage AB'],['ok','Bankgiro stämmer med registret'],['warn','Belopp över klientens gräns 25 000,00']],
+ lines:[[4010,30560,0],[2641,7640,0],[2440,0,38200]],rule:'Nordbygg Grossist → 4010 · v4 · Auto upp till 25 000',hist:'31 av 31 senaste på 4010',conf:98,act:'std'},
+{id:'q4',c:'beta',kind:'kredit',st:'review',sup:'Nordbygg Grossist AB',org:'556333-7788',no:'2207',ref:'2201',date:'2026-12-04',due:'',ocr:'',bg:'5050-2201',cur:'SEK',
+ rows:[['Retur reglar 45×70, 130 lpm',-3280]],net:-3280,vat:-820,vr:25,total:-4100,
+ reason:'Kreditfaktura',long:'Kreditfakturan hänvisar till faktura 2201, som också ligger i kön. Kreditfakturor kvittas automatiskt först från etapp 7.',
+ checks:[['ok','Summa −3 280,00 + −820,00 = −4 100,00'],['ok','Hänvisar till faktura 2201'],['ok','Bankgiro stämmer med registret'],['warn','Dokumenttyp kreditfaktura är inte automatiserad ännu']],
+ lines:[[2440,4100,0],[4010,0,3280],[2641,0,820]],rule:'Nordbygg Grossist → 4010 · v4 (omvänt tecken)',hist:'2 tidigare kreditfakturor, båda 4010',conf:97,act:'std'},
+{id:'q5',c:'gamma',kind:'faktura',st:'review',sup:'Molntjänst Europa Ltd',org:'IE 3344556X',no:'INV-55102',date:'2026-12-01',due:'2026-12-15',ocr:'',bg:'IBAN IE29 AIBK 9311 5212 3456 78',cur:'EUR',
+ rows:[['Projektverktyg, 3 licenser, december',99]],net:99,vat:0,vr:0,total:99,
+ reason:'Omvänd skattskyldighet',long:'Leverantören är irländsk och fakturan saknar svensk moms. Köparen ska då redovisa moms själv (omvänd skattskyldighet). Kurs 11,52 kr/EUR är syntetisk i prototypen.',
+ checks:[['ok','Summa 99,00 EUR'],['ok','Säljarens momsnummer IE 3344556X'],['ok','Köparens momsnummer SE559100300301 finns på fakturan'],['warn','Utländsk valuta och omvänd skattskyldighet: konsult i version 1']],
+ lines:[[6540,1140.48,0],[2645,285.12,0],[2614,0,285.12],[2440,0,1140.48]],rule:'Ingen regel för leverantören',hist:'Första fakturan från leverantören',conf:95,act:'std'},
+{id:'q6',c:'gamma',kind:'faktura',st:'review',sup:'Lokalvård Mälardalen AB',org:'559012-6655',no:'1043',date:'2026-12-03',due:'2027-01-02',ocr:'10430031',bg:'5832-1043',cur:'SEK',
+ rows:[['Kontorsstädning november, 4 tillfällen',2500]],net:2500,vat:625,vr:25,total:3125,
+ reason:'Ny leverantör',long:'Leverantören finns inte i klientens register. AI-förslaget är 5060 Städning och renhållning. Godkänner du skapas leverantören, och ett regelförslag läggs i kö för en kollega att godkänna.',
+ checks:[['ok','Summa 2 500,00 + 625,00 = 3 125,00'],['ok','Moms 25 % av netto'],['ok','Köpare 559100-3003 är Gamma Konsult AB'],['warn','Leverantören är ny, ingen godkänd regel']],
+ lines:[[5060,2500,0],[2641,625,0],[2440,0,3125]],rule:'Ingen regel. AI-förslag: 5060',hist:'Inga tidigare konteringar',conf:91,act:'std'},
+{id:'q7',c:'alfa',kind:'faktura',st:'review',sup:'Nordisk Kontorsservice AB',org:'556000-0001',no:'4712',date:'2026-11-03',due:'2026-12-03',ocr:'47120015',bg:'5555-1234',cur:'SEK',
+ rows:[['Kontorsmaterial, november',8000]],net:8000,vat:2000,vr:25,total:10000,
+ reason:'Möjlig dubblett',long:'Samma leverantör, datum och belopp som faktura 4711, som bokfördes som D 123 och betalades med E 45. Fakturanumret skiljer sig med en siffra. Det kan vara en felskrivning hos leverantören eller en ny leverans.',
+ checks:[['ok','Summa 8 000,00 + 2 000,00 = 10 000,00'],['ok','Bankgiro stämmer med registret'],['warn','Liknar D 123 (faktura 4711): samma belopp, datum, leverantör'],['warn','Ingen bankrad som matchar en andra betalning']],
+ lines:[[6110,8000,0],[2641,2000,0],[2440,0,10000]],rule:'Nordisk Kontorsservice → 6110 · v3 · Auto',hist:'Jämför med D 123',conf:99,act:'dup'}
+];
+
+const QUEST=[
+{id:'k1',c:'alfa',t:'Vi saknar kvitto för 3 450,00 kr hos Clas Ohlson den 12/11. Vad gällde köpet?',about:'Kortköp 2026-11-12 −3 450,00',line:'Kortköp Clas Ohlson 12/11 −3 450,00',sent:'3 dec',rem:'Påmind 6 dec',opts:['Kontorsmaterial','Verktyg eller inventarie','Privat köp','Fota kvittot']},
+{id:'k2',c:'alfa',t:'Swish 2 000,00 kr till M. Karlsson den 20/11. Vad var det för betalning?',about:'Swish 2026-11-20 −2 000,00',line:'Swish M. Karlsson 20/11 −2 000,00',sent:'4 dec',rem:'Påminns 7 dec',opts:['Utlägg som ska ersättas','Inköp med kvitto','Privat','Annat']},
+{id:'k3',c:'beta',t:'Kortköp 789,00 kr hos Circle K den 28/11 saknar kvitto. Vad gällde det?',about:'Kortköp 2026-11-28 −789,00',line:'Kortköp Circle K 28/11 −789,00',sent:'1 dec',rem:'Påmind 4 dec',opts:['Drivmedel','Fordon, övrigt','Privat','Fota kvittot']},
+{id:'k4',c:'gamma',t:'Fotot av kvittot från 2/12 gick inte att läsa. Kan du fota det igen?',about:'Underlag 2026-12-02, oläsbart',sent:'5 dec',rem:'Påminns 8 dec',opts:['Fota igen','Kvittot finns inte']}
+];
+const PER={alfa:{lines:50,cov:48,open:['Kortköp Clas Ohlson 12/11 −3 450,00','Swish M. Karlsson 20/11 −2 000,00']},beta:{lines:61,cov:60,open:['Kortköp Circle K 28/11 −789,00']},gamma:{lines:22,cov:22,open:[]}};
+
+const VER={alfa:[
+ {s:'A',n:88,d:'2026-12-04',t:'Rättelse av D 123, fel konto, ref BI-7F3K',a:8000,src:'Konsult',lines:[[5410,8000,0],[6110,0,8000]],chain:[['Rättelseunderlag: fel konto 6110 → 5410, Erik H. 2026-12-04'],['Rättar D 123 (faktura 4711)'],['Regel Nordisk Kontorsservice v3 ändrades inte. Signal skapad för regelgranskning','warn']]},
+ {s:'E',n:45,d:'2026-12-03',t:'Betalning faktura 4711 Nordisk Kontorsservice',a:10000,src:'Fortnox betalning',lines:[[2440,10000,0],[1930,0,10000]],chain:[['Bankrad 2026-12-03 −10 000,00 "BG 5555-1234 47110012"'],['Betalning skickad från Fortnox, bokförd av Fortnox'],['Faktura 4711, reskontra saldo 0,00 · avstämd']]},
+ {s:'D',n:123,d:'2026-11-03',t:'Nordisk Kontorsservice AB, faktura 4711',a:10000,src:'Auto',lines:[[6110,8000,0],[2641,2000,0],[2440,0,10000]],chain:[['Originalunderlag faktura_4711.pdf, mottagen 2026-11-03 08:14 via e-post, SHA-256 9f2c…a1e0'],['Tolkning: 10 fält, alla med källa på sida 1'],['Regel Nordisk Kontorsservice → 6110 v3, godkänd av Sara N. 2026-10-12'],['Beslut Auto: 13 av 13 kontroller godkända'],['Bokförd i Fortnox som D 123, vårt id BI-7F3K'],['Betald med E 45, bankrad 2026-12-03'],['Rättad av A 88 (fel konto)','warn']]},
+ {s:'D',n:122,d:'2026-11-02',t:'Telia Sverige AB, faktura 88123',a:1249,src:'Auto',lines:[[6212,999.2,0],[2641,249.8,0],[2440,0,1249]],chain:[['Originalunderlag telia_88123.pdf, mottagen 2026-11-02 via e-post'],['Regel Telia → 6212 v2, godkänd av Erik H. 2026-06-03'],['Beslut Auto: 13 av 13 kontroller'],['Bokförd i Fortnox som D 122'],['Betald med E 43']]},
+ {s:'D',n:121,d:'2026-11-01',t:'Fastighets AB Kvarnen, hyra november',a:18750,src:'Auto',lines:[[5010,15000,0],[2641,3750,0],[2440,0,18750]],chain:[['Originalunderlag kvarnen_hyra_nov.pdf, mottagen via e-post'],['Regel Fastighets AB Kvarnen → 5010 v1'],['Bokförd i Fortnox som D 121'],['Betald med E 44']]}
+],beta:[
+ {s:'D',n:310,d:'2026-12-01',t:'Nordbygg Grossist AB, faktura 2188',a:21875,src:'Auto',lines:[[4010,17500,0],[2641,4375,0],[2440,0,21875]],chain:[['Originalunderlag nordbygg_2188.pdf'],['Regel Nordbygg Grossist → 4010 v4 (under 25 000)'],['Bokförd i Fortnox som D 310']]},
+ {s:'D',n:309,d:'2026-11-29',t:'Hyrmaskiner Öst AB, faktura 7765',a:4375,src:'Konsult',lines:[[5220,3500,0],[2641,875,0],[2440,0,4375]],chain:[['Originalunderlag hyrmaskiner_7765.pdf'],['Granskad och godkänd av Sara N.'],['Bokförd i Fortnox som D 309']]}
+],gamma:[
+ {s:'D',n:56,d:'2026-12-01',t:'Kontorshotellet Väst AB, hyra december',a:6250,src:'Auto',lines:[[5010,5000,0],[2641,1250,0],[2440,0,6250]],chain:[['Originalunderlag kontorshotellet_dec.pdf'],['Regel Kontorshotellet → 5010 v2'],['Bokförd i Fortnox som D 56']]}
+]};
+ACC[5010]='Lokalhyra';ACC[5220]='Hyra av inventarier och verktyg';
+
+const RULES=[
+ {sup:'Nordisk Kontorsservice AB',c:'alfa',acc:6110,v:3,mode:'Auto',hit:'12/12',err:0,by:'Sara N. 2026-10-12'},
+ {sup:'Telia Sverige AB',c:'alfa',acc:6212,v:2,mode:'Auto',hit:'24/24',err:0,by:'Erik H. 2026-06-03'},
+ {sup:'Fastighets AB Kvarnen',c:'alfa',acc:5010,v:1,mode:'Auto',hit:'11/11',err:0,by:'Sara N. 2026-02-01'},
+ {sup:'Clas Ohlson',c:'alfa',acc:5410,v:2,mode:'Förslag',hit:'22/22',err:0,by:'Föreslagen av Sara N.',prop:'Höj till Auto',propBy:COL},
+ {sup:'Nordbygg Grossist AB',c:'beta',acc:4010,v:4,mode:'Auto',hit:'31/31',err:0,by:'Erik H. 2026-09-20',lim:'upp till 25 000'},
+ {sup:'Circle K',c:'beta',acc:5611,v:1,mode:'Skugga',hit:'8/9',err:1,by:'Föreslagen av Erik H.',prop:'Höj till Förslag',propBy:ME},
+ {sup:'Representation, måltid (byråmall)',c:'alla',acc:6072,v:1,mode:'Skugga',hit:'14/14',err:0,by:'Föreslagen av Sara N.'}
+];
+ACC[5611]='Drivmedel för personbilar';
+
+const S={q:Q.slice(),done:0,start:Q.length,quest:QUEST.slice(),per:JSON.parse(JSON.stringify(PER)),ver:VER,log:[],inbox:48,auto:41,sel:0,open:null,edited:{},vsel:{},ptab:'in',uploads:[]};
+const log=(c,t)=>{const d=new Date();S.log.unshift({c,t,when:d.toLocaleTimeString('sv-SE',{hour:'2-digit',minute:'2-digit'})})};
+[['alfa','Nattkörning: 21 underlag, 18 bokförda automatiskt'],['beta','Nattkörning: 17 underlag, 15 bokförda automatiskt'],['gamma','Nattkörning: 10 underlag, 8 bokförda automatiskt'],['alfa','Avstämning mot Fortnox: 0 avvikelser i skuggboken']].forEach(x=>S.log.push({c:x[0],t:x[1],when:'06:12'}));
+
+const VIEWS=[['att-gora','Att göra'],['fragor','Frågor till kund'],['period','Period'],['alfa','Alfa AB'],['beta','Beta Bygg'],['gamma','Gamma Konsult'],['regler','Regler'],['logg','Logg'],['kund','Kundappen']];
+const view=()=>{const h=location.hash.slice(1);return VIEWS.some(v=>v[0]===h)?h:'att-gora'};
+
+function nav(){
+ const v=view(),a=(id,l,b,dot)=>`<a class="nl${v===id?' on':''}" href="#${id}"><span>${l}</span>${dot?'<span class="dot" aria-label="blockerat"></span>':''}${b!=null?`<b>${b}</b>`:''}</a>`;
+ const bl=S.q.some(x=>x.st==='block');
+ $('#nav').innerHTML=`<div class="brand"><i></i><span>Bokföringsautomat</span></div>
+ <div class="grp">Arbete</div>${a('att-gora','Att göra',S.q.length,bl)}${a('fragor','Frågor till kund',S.quest.length)}${a('period','Period')}
+ <div class="grp">Klienter</div>${a('alfa','Alfa AB')}${a('beta','Beta Bygg')}${a('gamma','Gamma Konsult')}
+ <div class="grp">System</div>${a('regler','Regler')}${a('logg','Logg')}${a('kund','Kundappen')}
+ <div class="who">Inloggad som ${ME}<br>Lestra Ekonomi · prototyp</div>`;
+}
+const head=(t,sub)=>`<div class="top"><div><h1>${t}</h1>${sub?`<div class="sub">${sub}</div>`:''}</div><div class="tools"><span class="live"><i></i>Synkad med Fortnox 06:12</span><button class="btn" data-k="pal">Sök <kbd>⌘K</kbd></button><button class="btn ai" data-k="ai"><span class="spark">✦</span> Fråga <kbd>⌘J</kbd></button></div></div>`;
+const stl=x=>x.st==='block'?'<span class="st block"><i></i>Blockerad</span>':'<span class="st review"><i></i>Granska</span>';
+const kindL={faktura:'Faktura',kvitto:'Kvitto',kredit:'Kreditfaktura'};
+const pct=c=>Math.round(S.per[c].cov/S.per[c].lines*100);
+
+function home(){
+ const n=new Set(S.q.map(x=>x.c)).size,m=S.q.filter(x=>x.c==='alfa'&&x.date.startsWith('2026-11')).length;
+ let sum=S.q.length?`Jag bokförde ${S.auto} av ${S.inbox} underlag automatiskt i natt. ${S.q.length} behöver din blick hos ${n} ${n===1?'klient':'klienter'}${m?`, och ${m} av dem påverkar Alfa AB:s moms för november`:''}. Börja med den blockerade fakturan: bankgirot har ändrats.`:`Allt i kön är hanterat. ${S.quest.length} frågor väntar på svar från kunder.`;
+ if(S.q.length&&!S.q.some(x=>x.st==='block'))sum=sum.replace(' Börja med den blockerade fakturan: bankgirot har ändrats.','');
+ const k=(l,nv,c,suf)=>`<div class="card kpi"><div class="l">${l}</div><div class="n"><span data-cu="${nv}">${f0.format(nv)}</span>${suf||''}</div><div class="c">${c}</div></div>`;
+ const rows=S.q.map((x,i)=>`<tr class="row${i===S.sel?' sel':''}" data-o="${x.id}"><td data-l="Status">${stl(x)}</td><td data-l="Klient">${CL[x.c].s}</td><td data-l="Underlag">${kindL[x.kind]} ${esc(x.no)} · ${esc(x.sup)}</td><td data-l="Datum" class="num">${x.date}</td><td data-l="Belopp" class="num">${kr(x.total,x.cur)}</td><td data-l="Orsak">${esc(x.reason)}</td></tr>`).join('');
+ return head('Att göra','Måndag 7 december')+`
+ <div class="aic"><p><span class="spark">✦</span> ${sum}</p><div class="prog"><span>${S.done}/${S.start} klara</span><span class="bar"><i style="width:${S.done/S.start*100}%"></i></span>${S.q.length?`<button class="btn pri" data-o="${S.q[0].id}">Öppna första <kbd style="background:transparent;color:inherit">↵</kbd></button>`:''}</div></div>
+ <div class="kpis">${k('Inkommet i natt',S.inbox,'21 Alfa · 17 Beta · 10 Gamma')}${k('Bokfört automatiskt',S.auto,`${Math.round(S.auto/S.inbox*100)} % utan konsult`)}${k('Behöver dig',S.q.length,(b=>b===1?'1 blockerad':`${b} blockerade`)(S.q.filter(x=>x.st==='block').length))}${k('Väntar på kund',S.quest.length,'äldsta skickad 1 dec')}</div>
+ <h2>Kö</h2>${S.q.length?`<div class="card" style="padding:4px 8px"><table class="stack"><thead><tr><th>Status</th><th>Klient</th><th>Underlag</th><th class="num">Datum</th><th class="num">Belopp</th><th>Orsak</th></tr></thead><tbody>${rows}</tbody></table></div>
+ <div class="hint"><span><kbd>J</kbd> <kbd>K</kbd> flytta</span><span><kbd>↵</kbd> öppna</span><span><kbd>⌘</kbd><kbd>↵</kbd> godkänn i underlaget</span><span><kbd>Esc</kbd> tillbaka</span></div>`:`<div class="card mut">Kön är tom. Nya undantag dyker upp här när de kommer in.</div>`}`;
+}
+
+function paper(x){
+ const F=(k,v)=>`<span data-f="${k}">${esc(v)}</span>`;
+ if(x.kind==='kvitto')return `<div class="paper rc"><b>${F('sup',x.sup.toUpperCase())}</b><br>Storgatan 4, Malmö<br>Org.nr ${F('org',x.org)}<br><br>Kvitto ${esc(x.no)}<br>${F('date',x.date)} 12:47<br><br>
+ ${x.rows.map(r=>`<div style="display:flex;justify-content:space-between"><span>${esc(r[0])}</span><span>${kr(r[1]+x.vat)}</span></div>`).join('')}<br>
+ <div style="display:flex;justify-content:space-between"><span>Netto</span>${F('net',kr(x.net))}</div><div style="display:flex;justify-content:space-between"><span>Moms 12 %</span>${F('vat',kr(x.vat))}</div>
+ <div style="display:flex;justify-content:space-between;font-weight:700;font-size:14px;margin-top:4px"><span>Totalt SEK</span>${F('total',kr(x.total))}</div><br>${F('pay',x.pay)}<br>Tack för besöket</div>`;
+ const t=x.kind==='kredit'?'Kreditfaktura':'Faktura';
+ return `<div class="paper"><div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap"><div><b style="font-size:15px">${F('sup',x.sup)}</b><br>${x.cur==='EUR'?'1 Harbour Square, Dublin':'Industrivägen 12, 171 48 Solna'}<br>Org.nr ${F('org',x.org)}</div><div style="text-align:right">Kund<br><b>${CL[x.c].n}</b><br>Org.nr ${CL[x.c].org}</div></div>
+ <div class="pt">${t}</div>
+ <div class="pg"><div>Fakturanummer</div><div>${F('no',x.no)}</div><div>Fakturadatum</div><div>${F('date',x.date)}</div>${x.due?`<div>Förfallodatum</div><div>${F('due',x.due)}</div>`:''}${x.ref?`<div>Avser faktura</div><div>${F('ref',x.ref)}</div>`:''}${x.ocr?`<div>OCR</div><div>${F('ocr',x.ocr)}</div>`:''}</div>
+ <table><thead><tr><th>Beskrivning</th><th class="num">Belopp</th></tr></thead><tbody>${x.rows.map(r=>`<tr><td>${esc(r[0])}</td><td class="num">${kr(r[1])}</td></tr>`).join('')}</tbody></table>
+ <div class="tot"><span>Netto</span><span class="num">${F('net',kr(x.net,x.cur))}</span><span>${x.vr?`Moms ${x.vr} %`:'Moms (omvänd skattskyldighet)'}</span><span class="num">${F('vat',kr(x.vat,x.cur))}</span><b>Att betala</b><b class="num">${F('total',kr(x.total,x.cur))}</b></div>
+ <div class="foot"><span>${x.cur==='EUR'?'IBAN':'Bankgiro'} ${F('bg',x.bg.replace('IBAN ',''))}</span><span>Betalningsvillkor 30 dagar</span></div></div>`;
+}
+
+function detail(x){
+ const fl=x.kind==='kvitto'?[['sup','Säljare',x.sup],['org','Org.nr',x.org],['date','Datum',x.date],['net','Netto',kr(x.net)],['vat','Moms',kr(x.vat)],['total','Totalt',kr(x.total)],['pay','Betalning',x.pay]]
+ :[['sup','Leverantör',x.sup],['org','Org.nr',x.org],['no','Fakturanr',x.no],['date','Fakturadatum',x.date],['due','Förfallodatum',x.due],['ref','Avser faktura',x.ref],['net','Netto',kr(x.net,x.cur)],['vat','Moms',kr(x.vat,x.cur)],['total','Att betala',kr(x.total,x.cur)],['bg',x.cur==='EUR'?'IBAN':'Bankgiro',x.bg],['ocr','OCR',x.ocr]].filter(f=>f[2]);
+ const L=S.edited[x.id]||x.lines,sd=L.reduce((a,l)=>a+l[1],0),sk=L.reduce((a,l)=>a+l[2],0),bal=Math.abs(sd-sk)<0.005;
+ const opts=a=>Object.keys(ACC).map(k=>`<option value="${k}"${+k===a?' selected':''}>${k} ${ACC[k]}</option>`).join('');
+ const series=x.series||'D',nx=NEXT[x.c][series];
+ const acts=x.act==='bg'?`<button class="btn pri" data-a="bg">Bekräfta nytt bankgiro…</button><button class="btn" data-a="ask">Fråga kunden</button><button class="btn danger" data-a="rej">Avvisa</button>`
+ :x.act==='dup'?`<button class="btn pri" data-a="dup">Markera som dubblett av D 123</button><button class="btn" data-a="ok">Inte dubblett, bokför</button><button class="btn" data-a="ask">Fråga kunden</button>`
+ :`<button class="btn pri" data-a="ok">Godkänn och bokför <kbd style="background:transparent;color:inherit">⌘↵</kbd></button><button class="btn" data-a="ask">Fråga kunden</button><button class="btn danger" data-a="rej">Avvisa</button>`;
+ return `<button class="back" data-k="back">← Tillbaka till kön <kbd>Esc</kbd></button>
+ <div class="top"><div><h1>${kindL[x.kind]} ${esc(x.no)} · ${esc(x.sup)}</h1><div class="sub">${CL[x.c].n} · ${S.q.indexOf(x)+1} av ${S.q.length} i kön</div></div><div class="tools">${stl(x)}<button class="btn ai" data-k="ai"><span class="spark">✦</span> Fråga <kbd>⌘J</kbd></button></div></div>
+ <div class="detail"><div class="paperw"><div class="small mut" style="margin-bottom:10px">Original · ${x.kind==='kvitto'?'foto från kundappen':'PDF via e-post'} · sida 1 av 1</div>${paper(x)}</div>
+ <div class="stack3">
+  <div class="card"><h2>${x.st==='block'?'Varför blockerad':'Varför granskning'}</h2><p style="margin:0">${esc(x.long)}</p></div>
+  <div class="card"><h2>Utläst ur underlaget</h2><div class="small mut" style="margin-bottom:6px">Peka på ett fält för att se var det står.</div><div class="flds">${fl.map(f=>`<div class="fr" data-ff="${f[0]}"><div class="mut">${f[1]}</div><div style="text-align:right;font-variant-numeric:tabular-nums">${esc(f[2])}</div><div class="mut small" style="padding-left:10px">s. 1</div></div>`).join('')}</div>
+  <div class="conf" style="margin-top:10px"><span class="spark">✦</span><span>Tolkning ${x.conf} %</span><span class="bar"><i style="width:${x.conf}%"></i></span><span class="mut">avgör inte beslutet</span></div></div>
+  <div class="card"><h2>Förslag · verifikation ${series} ${nx}</h2><div class="scroll"><table class="ver"><thead><tr><th>Konto</th><th class="num">Debet</th><th class="num">Kredit</th></tr></thead><tbody>
+  ${L.map((l,i)=>`<tr><td><select data-li="${i}" aria-label="Konto rad ${i+1}">${opts(l[0])}</select></td><td class="num">${l[1]?kr(l[1]):''}</td><td class="num">${l[2]?kr(l[2]):''}</td></tr>`).join('')}
+  <tr><td class="mut">Summa</td><td class="num"><b>${kr(sd)}</b></td><td class="num"><b>${kr(sk)}</b></td></tr></tbody></table></div>
+  <div class="acts" style="margin-top:8px"><span class="st ${bal?'ok':'block'}"><i></i>${bal?'Balanserar':'Balanserar inte'}</span>${x.cur!=='SEK'?'<span class="chip">99,00 EUR × 11,52 = 1 140,48 kr</span>':''}</div>
+  ${S.edited[x.id]?'<p class="note" style="margin:10px 0 0">Du har ändrat konteringen. Regeln ändras inte. En signal skapas så att regeln kan granskas separat.</p>':''}</div>
+  <div class="card"><h2>Kontroller</h2><ul class="chk">${x.checks.map(c=>`<li><span class="ic ${c[0]}">${c[0]==='ok'?'✓':c[0]==='warn'?'!':'×'}</span><span>${esc(c[1])}</span></li>`).join('')}</ul>
+  <div style="margin-top:12px;display:grid;gap:4px" class="small"><div><span class="mut">Regel</span> ${esc(x.rule)}</div><div><span class="mut">Historik</span> ${esc(x.hist)}</div></div></div>
+  <div class="acts">${acts}</div>
+ </div></div>`;
+}
+
+function questions(){
+ return head('Frågor till kund','Kunden svarar i appen. Obesvarade frågor går till konsult efter 7 dagar.')+(S.quest.length?`<div class="card" style="padding:4px 8px"><table class="stack"><thead><tr><th>Klient</th><th>Fråga</th><th>Gäller</th><th>Skickad</th><th>Påminnelse</th><th></th></tr></thead><tbody>
+ ${S.quest.map(q=>`<tr><td data-l="Klient">${CL[q.c].s}</td><td data-l="Fråga">${esc(q.t)}</td><td data-l="Gäller" class="mut">${esc(q.about)}</td><td data-l="Skickad" class="num">${q.sent}</td><td data-l="Påminnelse"><span class="st mut">${q.rem}</span></td><td><button class="btn" data-take="${q.id}">Ta över</button></td></tr>`).join('')}</tbody></table></div>`:'<div class="card mut">Inga öppna frågor.</div>');
+}
+
+function period(){
+ const card=c=>{const p=S.per[c],v=pct(c),done=v===100;return `<div class="card"><div style="display:flex;justify-content:space-between;gap:10px;align-items:baseline"><h2>${CL[c].n}</h2><span class="st ${done?'ok':'review'}"><i></i>${done?'Komplett':'Pågår'}</span></div>
+ <div class="kpi"><div class="n">${v} %<small> av bankraderna har underlag</small></div><div class="c">${p.cov} av ${p.lines} rader · november</div></div><div class="bar" style="margin:10px 0 12px"><i style="width:${v}%"></i></div>
+ ${p.open.length?`<div class="small mut">Saknar underlag</div><ul class="chk" style="margin-top:6px">${p.open.map(o=>`<li><span class="ic warn">!</span><span>${esc(o)} · fråga skickad</span></li>`).join('')}</ul>`:`<div class="acts"><span class="small mut">Alla bankrader har underlag och momsen stämmer mot Fortnox.</span><button class="btn pri" data-close="${c}">Markera klar för stängning</button></div>`}</div>`};
+ return head('Period · november 2026','Varje bankrad ska ha ett underlag, en förklaring eller en öppen fråga.')+`<div class="grid2">${Object.keys(CL).map(card).join('')}</div>`;
+}
+
+function client(c){
+ const L=S.ver[c],sel=L.find(v=>v.s+v.n===S.vsel[c])||L[0];
+ return head(CL[c].n,`Org.nr ${CL[c].org} · Fortnox kopplat · ${pct(c)} % komplett för november`)+`<div class="detail">
+ <div class="card" style="padding:4px 8px"><table class="stack"><thead><tr><th>Ver</th><th>Datum</th><th>Text</th><th class="num">Belopp</th><th>Källa</th></tr></thead><tbody>
+ ${L.map(v=>`<tr class="row${v===sel?' sel':''}" data-v="${c}|${v.s}${v.n}"><td data-l="Ver"><b>${v.s} ${v.n}</b></td><td data-l="Datum" class="num">${v.d}</td><td data-l="Text">${esc(v.t)}</td><td data-l="Belopp" class="num">${kr(v.a)}</td><td data-l="Källa"><span class="st ${v.src==='Auto'?'ok':'mut'}"><i></i>${v.src}</span></td></tr>`).join('')}</tbody></table></div>
+ <div class="stack3"><div class="card"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:baseline"><h2>Verifikation ${sel.s} ${sel.n}</h2><span class="small mut">Öppna i Fortnox ↗</span></div><div class="small mut" style="margin-bottom:8px">${sel.d} · ${esc(sel.t)}</div>
+ <div class="scroll"><table class="ver"><thead><tr><th>Konto</th><th class="num">Debet</th><th class="num">Kredit</th></tr></thead><tbody>${sel.lines.map(l=>`<tr><td>${l[0]} ${ACC[l[0]]||''}</td><td class="num">${l[1]?kr(l[1]):''}</td><td class="num">${l[2]?kr(l[2]):''}</td></tr>`).join('')}</tbody></table></div></div>
+ <div class="card"><h2>Spår</h2><ol class="chain">${sel.chain.map(s=>`<li class="${s[1]||''}">${esc(s[0])}</li>`).join('')}</ol></div></div></div>`;
+}
+
+function rules(){
+ const mode=m=>`<span class="st ${m==='Auto'?'ok':m==='Förslag'?'review':'mut'}"><i></i>${m}</span>`;
+ return head('Regler','En regel ändras aldrig på plats. Varje ändring blir en ny version, och den som föreslår får inte godkänna.')+`<div class="card" style="padding:4px 8px"><table class="stack"><thead><tr><th>Leverantör</th><th>Klient</th><th>Konto</th><th>Version</th><th>Läge</th><th class="num">Träffar</th><th class="num">Fel</th><th>Godkänd</th></tr></thead><tbody>
+ ${RULES.map((r,i)=>`<tr><td data-l="Leverantör">${esc(r.sup)}${r.lim?` <span class="mut small">${r.lim}</span>`:''}</td><td data-l="Klient">${r.c==='alla'?'Byråmall':CL[r.c].s}</td><td data-l="Konto">${r.acc} ${ACC[r.acc]}</td><td data-l="Version" class="num">v${r.v}</td><td data-l="Läge">${mode(r.mode)}</td><td data-l="Träffar" class="num">${r.hit}</td><td data-l="Fel" class="num">${r.err}</td><td data-l="Godkänd" class="small">${esc(r.by)}${r.prop?`<div style="margin-top:6px"><button class="btn${r.propBy===ME?'':' pri'}" data-rule="${i}" ${r.propBy===ME?'disabled title="Du föreslog ändringen. En kollega måste godkänna."':''}>${r.prop}</button>${r.propBy===ME?'<div class="mut small" style="margin-top:4px">Du föreslog den, en kollega måste godkänna</div>':''}</div>`:''}</td></tr>`).join('')}</tbody></table></div>
+ <div class="hint">Aktivering kräver minst 20 historiska och 10 skuggfall utan fel. En rättad automatisk bokning pausar regeln.</div>`;
+}
+
+function logv(){return head('Logg','Händelser sparas och kan inte ändras.')+`<div class="card" style="padding:4px 8px"><table class="stack"><thead><tr><th>Tid</th><th>Klient</th><th>Händelse</th></tr></thead><tbody>${S.log.map(l=>`<tr><td data-l="Tid" class="num">${l.when}</td><td data-l="Klient">${l.c?CL[l.c].s:''}</td><td data-l="Händelse">${esc(l.t)}</td></tr>`).join('')}</tbody></table></div>`}
+
+const ICO={in:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 16V4m0 0-4 4m4-4 4 4M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>',q:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z"/></svg>',st:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg>'};
+function custBody(){
+ const qa=S.quest.filter(q=>q.c==='alfa');
+ if(S.ptab==='in')return `<h2 style="font-size:22px;margin:6px 0 4px">Lägg in</h2><p class="small mut" style="margin:0 0 14px">Fakturor, kvitton, kreditfakturor. Vi sorterar och bokför.</p>
+ <label class="drop" for="up"><span class="big">+</span><b>Fota eller välj filer</b><span class="small mut">eller mejla till alfa@inkast.lestra.se</span></label><input type="file" id="up" accept="image/*,application/pdf" multiple hidden>
+ <div style="margin-top:14px;display:grid;gap:8px">${S.uploads.map(u=>`<div class="qcard" style="margin:0;display:flex;justify-content:space-between;gap:10px;align-items:center"><span class="small">${esc(u.n)}</span><span class="st ${u.ok?'ok':'mut'}"><i></i>${u.ok?'Mottaget':'Läser…'}</span></div>`).join('')}</div>`;
+ if(S.ptab==='q')return `<h2 style="font-size:22px;margin:6px 0 12px">Frågor</h2>${qa.length?qa.map(q=>`<div class="qcard"><div>${esc(q.t)}</div><div class="opts">${q.opts.map(o=>`<button data-ans="${q.id}|${esc(o)}">${esc(o)}</button>`).join('')}</div></div>`).join(''):'<div class="qcard">Inga frågor just nu. Tack!</div>'}`;
+ const v=pct('alfa'),C=2*Math.PI*62;
+ return `<h2 style="font-size:22px;margin:6px 0 4px">Läge</h2><p class="small mut" style="margin:0">November</p>
+ <svg class="ring" viewBox="0 0 150 150"><circle cx="75" cy="75" r="62" fill="none" stroke="var(--sf2)" stroke-width="12"/><circle cx="75" cy="75" r="62" fill="none" stroke="var(--ink)" stroke-width="12" stroke-linecap="round" stroke-dasharray="${C*v/100} ${C}" transform="rotate(-90 75 75)"/><text x="75" y="82" text-anchor="middle" font-size="26" font-weight="600" fill="var(--ink)">${v} %</text></svg>
+ <p style="text-align:center;margin:0 0 14px">${qa.length?`${qa.length} ${qa.length===1?'fråga':'frågor'} kvar, sedan är november klar.`:'November är klar från din sida.'}</p>
+ <div class="qcard small">December hittills: 21 underlag inkomna, 18 bokförda, 3 hos din redovisningskonsult.</div>`;
+}
+function cust(){
+ const n=S.quest.filter(q=>q.c==='alfa').length;
+ return head('Kundappen','Så ser Klient Alfa AB det. Svar och uppladdningar syns direkt i konsultens vyer.')+`<div class="cust"><div class="card" style="max-width:520px"><h2>Tre saker, inget mer</h2><p style="margin:0 0 8px">Kunden ser inga konton och inga verifikationer. Bara att lägga in underlag, svara på frågor och se hur långt månaden har kommit.</p><p class="small mut" style="margin:0">Prova att svara på frågan om Clas Ohlson. Alfa AB:s period och konsultens frågelista uppdateras.</p></div>
+ <div class="phone"><div class="scr"><div class="sbar"><span>09:41</span><span>Alfa AB</span></div><div class="pbody" id="pb">${custBody()}</div>
+ <div class="ptabs">${[['in','Lägg in',ICO.in],['q','Frågor',ICO.q],['st','Läge',ICO.st]].map(t=>`<button data-pt="${t[0]}" class="${S.ptab===t[0]?'on':''}">${t[2]}${t[1]}${t[0]==='q'&&n?`<em>${n}</em>`:''}</button>`).join('')}</div></div></div></div>`;
+}
+
+function render(){
+ nav();const v=view(),m=$('#main');
+ if(v!=='att-gora')S.open=null;
+ const x=S.open&&S.q.find(q=>q.id===S.open);
+ m.innerHTML=v==='att-gora'?(x?detail(x):home()):v==='fragor'?questions():v==='period'?period():v==='regler'?rules():v==='logg'?logv():v==='kund'?cust():client(v);
+ if(!reduce)m.querySelectorAll('[data-cu]').forEach(el=>{const t=+el.dataset.cu,t0=performance.now();const tick=n=>{const p=Math.min((n-t0)/1100,1);el.textContent=f0.format(Math.round(t*(1-Math.pow(2,-10*p))));if(p<1)requestAnimationFrame(tick)};requestAnimationFrame(tick)});
+}
+
+function toast(msg,undo,ms){const el=document.createElement('div');el.className='toast';el.innerHTML=`<span>${msg}</span>${undo?'<button>Ångra</button>':''}`;$('#toasts').appendChild(el);let gone=false;const kill=()=>{if(!gone){gone=true;el.remove()}};if(undo)el.querySelector('button').onclick=()=>{undo();kill()};setTimeout(kill,ms||4000);return{el,kill}}
+
+function finish(x,verb,book){
+ const i=S.q.indexOf(x);S.q.splice(i,1);S.done++;S.open=S.q[i]?S.q[i].id:(S.q[0]?S.q[0].id:null);S.sel=Math.min(i,Math.max(0,S.q.length-1));if(!S.q.length)S.open=null;render();
+ let undone=false;
+ const t=toast(`${esc(verb)}: ${kindL[x.kind]} ${esc(x.no)}${book?' · skickas till Fortnox om 4 s':''}`,()=>{undone=true;S.q.splice(i,0,x);S.done--;S.open=x.id;render()});
+ setTimeout(()=>{if(undone)return;t.kill();
+  if(book){const s=x.series||'D',n=NEXT[x.c][s]++;const L=S.edited[x.id]||x.lines;
+   S.ver[x.c].unshift({s,n,d:x.date,t:`${x.sup}, ${kindL[x.kind].toLowerCase()} ${x.no}`,a:Math.abs(x.cur==='SEK'?x.total:1140.48),src:'Konsult',lines:L,chain:[[`Originalunderlag mottaget, ${x.kind==='kvitto'?'foto från kundappen':'PDF via e-post'}`],['Tolkning med källa på sida 1'],[`Granskad och godkänd av ${ME}`],[`Bokförd i Fortnox som ${s} ${n}`]].concat(S.edited[x.id]?[['Kontering ändrad manuellt. Regeln oförändrad, signal skapad','warn']]:[])});
+   log(x.c,`${ME} godkände ${kindL[x.kind].toLowerCase()} ${x.no}. Bokförd som ${s} ${n}`);toast(`Bokförd i Fortnox · ${s} ${n}`,null,3000);
+  }else log(x.c,`${ME}: ${verb.toLowerCase()} ${kindL[x.kind].toLowerCase()} ${x.no}`);
+  nav();if(view()==='logg'||view()===x.c)render();},4000);
+}
+function act(a){const x=S.q.find(q=>q.id===S.open);if(!x)return;
+ if(a==='ok')finish(x,'Godkänd',true);
+ else if(a==='rej')finish(x,'Avvisad',false);
+ else if(a==='dup')finish(x,'Markerad som dubblett av D 123',false);
+ else if(a==='ask'){S.quest.push({id:'k'+Date.now(),c:x.c,t:`Gäller ${kindL[x.kind].toLowerCase()} ${x.no} från ${x.sup}: kan du bekräfta vad den avser?`,about:`${kindL[x.kind]} ${x.no} ${kr(x.total,x.cur)}`,sent:'7 dec',rem:'Påminns 10 dec',opts:['Bekräftar','Stämmer inte','Ring mig']});finish(x,'Fråga skickad till kunden',false)}
+ else if(a==='bg'){$('#cfmb').innerHTML=`<h2>Bekräfta nytt bankgiro</h2><p style="margin:0 0 10px">Bankgiro 5555-1234 → <b>5555-9876</b> för Nordisk Kontorsservice AB.</p><label style="display:flex;gap:10px;align-items:flex-start;margin-bottom:14px"><input type="checkbox" id="cb1" style="width:20px;height:20px;margin-top:2px"><span>Jag har kontrollerat ändringen med leverantören via ett telefonnummer från registret, inte från fakturan.</span></label><div class="acts"><button class="btn pri" id="cfy" disabled>Bekräfta och bokför</button><button class="btn" id="cfn">Avbryt</button></div>`;
+  $('#cfm').classList.add('on');$('#cb1').onchange=e=>{$('#cfy').disabled=!e.target.checked};$('#cfn').onclick=()=>$('#cfm').classList.remove('on');
+  $('#cfy').onclick=()=>{$('#cfm').classList.remove('on');log('alfa',`${ME} bekräftade nytt bankgiro 5555-9876 för Nordisk Kontorsservice AB`);finish(x,'Bankgiro bekräftat och godkänd',true)}}
+}
+
+document.addEventListener('click',e=>{const t=e.target.closest('[data-o],[data-a],[data-k],[data-v],[data-take],[data-rule],[data-close],[data-pt],[data-ans]');if(!t)return;
+ const d=t.dataset;
+ if(d.o){S.open=d.o;S.sel=S.q.findIndex(q=>q.id===d.o);render();$('#main').scrollTop=0}
+ else if(d.a)act(d.a);
+ else if(d.k==='back'){S.open=null;render()}
+ else if(d.k==='pal')openPal();
+ else if(d.k==='ai')openAI();
+ else if(d.v){const[c,id]=d.v.split('|');S.vsel[c]=id;render()}
+ else if(d.take){const i=S.quest.findIndex(q=>q.id===d.take),q=S.quest[i];S.quest.splice(i,1);log(q.c,`${ME} tog över frågan: ${q.about}`);toast('Frågan flyttad till dig');render()}
+ else if(d.rule){const r=RULES[+d.rule];r.mode=r.prop.replace('Höj till ','');r.v++;r.by=`${ME} ${'2026-12-07'}`;delete r.prop;log(r.c==='alla'?null:r.c,`${ME} godkände regel ${r.sup} v${r.v} (${r.mode})`);toast(`Regel ${esc(r.sup)} v${r.v} är aktiv i läge ${r.mode}`);render()}
+ else if(d.close){log(d.close,`${ME} markerade november klar för stängning`);toast(`${CL[d.close].n}: november klar för stängning. Lås perioden i Fortnox.`,null,5000);t.disabled=true;t.textContent='Klar för stängning'}
+ else if(d.pt){S.ptab=d.pt;render()}
+ else if(d.ans){const[id,ans]=d.ans.split('|');const i=S.quest.findIndex(q=>q.id===id);if(i<0)return;const q=S.quest[i];S.quest.splice(i,1);
+  const p=S.per[q.c];if(q.line&&p.open.includes(q.line)){p.cov++;p.open=p.open.filter(o=>o!==q.line)}
+  log(q.c,`Kunden svarade "${ans}" på: ${q.about}`);toast('Tack! Svaret är sparat med underlaget.');render()}
+});
+document.addEventListener('change',e=>{
+ if(e.target.dataset.li!=null){const x=S.q.find(q=>q.id===S.open);const L=(S.edited[x.id]||x.lines).map(l=>l.slice());L[+e.target.dataset.li][0]=+e.target.value;S.edited[x.id]=L;render()}
+ if(e.target.id==='up'){[...e.target.files].forEach(f=>{const u={n:f.name,ok:false};S.uploads.unshift(u);S.inbox++;log('alfa',`Nytt underlag från kunden: ${f.name}`);setTimeout(()=>{u.ok=true;if(view()==='kund')render()},1300)});render()}
+});
+document.addEventListener('mouseover',e=>{const r=e.target.closest('[data-ff],[data-f]');document.querySelectorAll('.hl').forEach(el=>el.classList.remove('hl'));if(!r)return;const k=r.dataset.ff||r.dataset.f;document.querySelectorAll(`[data-f="${k}"],[data-ff="${k}"]`).forEach(el=>el.classList.add('hl'))});
+
+const PAL=()=>[...VIEWS.map(v=>({l:v[1],h:'Vy',go:()=>{location.hash=v[0]}})),...S.q.map(x=>({l:`${kindL[x.kind]} ${x.no} · ${x.sup}`,h:CL[x.c].s,go:()=>{location.hash='att-gora';S.open=x.id;render()}})),...Object.keys(S.ver).flatMap(c=>S.ver[c].map(v=>({l:`${v.s} ${v.n} · ${v.t}`,h:CL[c].s,go:()=>{S.vsel[c]=v.s+v.n;location.hash=c;render()}})))];
+let pi=0,pf=[];
+function drawPal(){const s=$('#palin').value.toLowerCase();pf=PAL().filter(p=>(p.l+' '+p.h).toLowerCase().includes(s)).slice(0,12);pi=Math.min(pi,Math.max(0,pf.length-1));$('#pall').innerHTML=pf.map((p,i)=>`<li class="${i===pi?'on':''}" data-pi="${i}"><span>${esc(p.l)}</span><span class="mut small">${esc(p.h)}</span></li>`).join('')||'<li class="mut">Inget hittades</li>'}
+function openPal(){$('#pal').classList.add('on');$('#palin').value='';pi=0;drawPal();$('#palin').focus()}
+const closePal=()=>$('#pal').classList.remove('on');
+$('#palin').addEventListener('input',()=>{pi=0;drawPal()});
+$('#pall').addEventListener('click',e=>{const li=e.target.closest('[data-pi]');if(li){closePal();pf[+li.dataset.pi].go()}});
+$('#pal').addEventListener('click',e=>{if(e.target.id==='pal')closePal()});
+$('#cfm').addEventListener('click',e=>{if(e.target.id==='cfm')$('#cfm').classList.remove('on')});
+
+function aiQs(){const x=S.open&&S.q.find(q=>q.id===S.open);
+ if(x)return[[`Varför ${x.st==='block'?'blockerades':'granskas'} den här?`,x.long],['Varför det här kontot?',`${x.rule}. ${x.hist}. AI-förslaget används bara när regel saknas, och då granskas fakturan alltid.`],['Vad händer om jag godkänner?',`Verifikationen skickas till Fortnox som ${x.series||'D'} ${NEXT[x.c][x.series||'D']} med vårt id och PDF:en bifogad. Du kan ångra i 4 sekunder innan den skickas.`]];
+ return[['Vad ska jag börja med?',S.q.some(q=>q.st==='block')?'Den blockerade fakturan från Nordisk Kontorsservice. Bankgirot har ändrats, och den ska vara klar innan förfallodagen 31 december.':'Kön är i ordning. Titta på frågorna som väntat längst hos kunderna.'],['Vad hindrar Alfa AB:s november?',`${PER.alfa.lines-S.per.alfa.cov} bankrader saknar underlag. Frågor till kunden är skickade och påminnelser går ut automatiskt.`],['Hur många bokades automatiskt i natt?',`${S.auto} av 48 underlag, ${Math.round(S.auto/48*100)} %. Inga automatiska bokningar har rättats den här veckan.`]]}
+function openAI(){$('#ai').classList.add('on');$('#aim').innerHTML='';$('#aiq').innerHTML=aiQs().map((q,i)=>`<button data-aq="${i}">${esc(q[0])}</button>`).join('');$('#aix').focus()}
+$('#aiq').addEventListener('click',e=>{const b=e.target.closest('[data-aq]');if(!b)return;const q=aiQs()[+b.dataset.aq];$('#aim').insertAdjacentHTML('beforeend',`<div class="bub me">${esc(q[0])}</div><div class="bub"><span class="spark">✦</span> ${esc(q[1])}</div>`)});
+$('#aix').onclick=()=>$('#ai').classList.remove('on');
+
+document.addEventListener('keydown',e=>{
+ const mod=e.metaKey||e.ctrlKey;
+ if(mod&&e.key.toLowerCase()==='k'){e.preventDefault();openPal();return}
+ if(mod&&e.key.toLowerCase()==='j'){e.preventDefault();openAI();return}
+ if($('#pal').classList.contains('on')){if(e.key==='Escape')closePal();else if(e.key==='ArrowDown'){pi=Math.min(pi+1,pf.length-1);drawPal();e.preventDefault()}else if(e.key==='ArrowUp'){pi=Math.max(pi-1,0);drawPal();e.preventDefault()}else if(e.key==='Enter'&&pf[pi]){closePal();pf[pi].go()}return}
+ if(e.key==='Escape'){if($('#cfm').classList.contains('on'))$('#cfm').classList.remove('on');else if($('#ai').classList.contains('on'))$('#ai').classList.remove('on');else if(S.open){S.open=null;render()}return}
+ if(/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)||view()!=='att-gora')return;
+ if(S.open){if(mod&&e.key==='Enter'){const x=S.q.find(q=>q.id===S.open);if(x&&x.act==='std'){e.preventDefault();act('ok')}}return}
+ if(e.key==='j'||e.key==='k'){S.sel=Math.max(0,Math.min(S.q.length-1,S.sel+(e.key==='j'?1:-1)));render()}
+ else if(e.key==='Enter'&&S.q[S.sel]){S.open=S.q[S.sel].id;render()}
+});
+addEventListener('hashchange',render);
+render();
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,63 @@
+import { buildApp } from './api/server.js';
+import { AnthropicExtractor } from './extraction/llm.js';
+import { ExtractionWorker } from './extraction/worker.js';
+import { createPool } from './db/pool.js';
+import { FortnoxLedger } from './fortnox/adapter.js';
+import { TokenCipher } from './fortnox/crypto.js';
+import { FortnoxHttp } from './fortnox/http.js';
+import { FortnoxOAuth } from './fortnox/oauth.js';
+import { DbTokenProvider } from './fortnox/tokens.js';
+import type { LedgerPort } from './ledger/port.js';
+import { OutboxWorker } from './outbox/worker.js';
+import { LocalDocumentStore } from './storage/documents.js';
+
+function env(name: string): string {
+  const v = process.env[name];
+  if (!v) throw new Error(`Miljövariabeln ${name} saknas (se .env.example)`);
+  return v;
+}
+
+const db = createPool(env('DATABASE_URL'));
+const store = new LocalDocumentStore(process.env.DOCUMENT_DIR ?? './data/documents');
+const cipher = new TokenCipher(env('TOKEN_ENC_KEY'));
+const oauth = process.env.FORTNOX_CLIENT_ID
+  ? new FortnoxOAuth({ clientId: env('FORTNOX_CLIENT_ID'), clientSecret: env('FORTNOX_CLIENT_SECRET'), redirectUri: env('FORTNOX_REDIRECT_URI') })
+  : undefined;
+
+// En Fortnox-koppling per klient, så att varje klients rate limit räknas för sig.
+const ledgers = new Map<string, LedgerPort>();
+function ledgerFor(clientId: string): LedgerPort {
+  if (!oauth) throw new Error('Fortnox är inte konfigurerat (FORTNOX_CLIENT_ID saknas)');
+  let l = ledgers.get(clientId);
+  if (!l) {
+    l = new FortnoxLedger(new FortnoxHttp(new DbTokenProvider(db, cipher, oauth, clientId)));
+    ledgers.set(clientId, l);
+  }
+  return l;
+}
+
+// LLM-steget är valfritt. Utan det tolkas bara textlagret, och inget går automatiskt (två metoder krävs).
+const llm = process.env.LLM_PROVIDER === 'anthropic'
+  ? new AnthropicExtractor({ model: process.env.LLM_MODEL || undefined, effort: (process.env.LLM_EFFORT as 'low' | 'medium' | 'high' | undefined) || undefined })
+  : undefined;
+const extraction = new ExtractionWorker(db, store, ledgerFor, { llm });
+
+const app = buildApp({ db, store, ledgerFor, oauth, cipher, stateSecret: env('TOKEN_ENC_KEY'), extraction });
+const worker = new OutboxWorker(db, ledgerFor, store);
+
+let running = false;
+setInterval(async () => {
+  if (running) return;
+  running = true;
+  try {
+    await extraction.runOnce();
+    await worker.runOnce();
+  } catch (e) {
+    console.error('Bakgrundsjobb:', (e as Error).message);
+  } finally {
+    running = false;
+  }
+}, 2000);
+
+const port = Number(process.env.PORT ?? 3000);
+app.listen({ port, host: '0.0.0.0' }).then(() => console.log(`Backend lyssnar på :${port}`));

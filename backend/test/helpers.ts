@@ -1,0 +1,143 @@
+import { mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import pg from 'pg';
+import { migrate } from '../src/db/migrate.js';
+import { createPool, type Db } from '../src/db/pool.js';
+import type { InvoiceFacts } from '../src/domain/types.js';
+import {
+  LedgerRejected,
+  LedgerUncertain,
+  type FileToAttach,
+  type LedgerPort,
+  type LedgerRef,
+  type SupplierInvoicePayload,
+  type SupplierRef,
+  type VoucherPayload,
+} from '../src/ledger/port.js';
+import { LocalDocumentStore } from '../src/storage/documents.js';
+import type { FieldSource } from '../src/services/invoices.js';
+
+export const OWNER_URL = process.env.TEST_DATABASE_URL_OWNER ?? 'postgres://app_owner:dev@localhost:5432/bokforing_test';
+export const APP_URL = process.env.TEST_DATABASE_URL ?? 'postgres://app_user:dev@localhost:5432/bokforing_test';
+
+export const IDS = {
+  firm: '00000000-0000-0000-0000-000000000001',
+  alfa: '00000000-0000-0000-0000-0000000000a1',
+  beta: '00000000-0000-0000-0000-0000000000b1',
+  erik: '00000000-0000-0000-0000-0000000000e1',
+  sara: '00000000-0000-0000-0000-0000000000e2',
+};
+export const ERIK = { id: IDS.erik, name: 'Erik H.' };
+export const SARA = { id: IDS.sara, name: 'Sara N.' };
+
+/** Nollställer testdatabasen, kör migreringar och lägger in syntetisk grunddata. */
+export async function resetDb(): Promise<{ db: Db; owner: pg.Client }> {
+  const owner = new pg.Client({ connectionString: OWNER_URL });
+  await owner.connect();
+  await owner.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public; GRANT USAGE ON SCHEMA public TO app_user;');
+  await migrate(OWNER_URL);
+  await owner.query(`
+    INSERT INTO firms (id, name) VALUES ('${IDS.firm}', 'Lestra Ekonomi (syntetisk)');
+    INSERT INTO clients (id, firm_id, name, orgnr) VALUES
+      ('${IDS.alfa}', '${IDS.firm}', 'Klient Alfa AB', '559100-1001'),
+      ('${IDS.beta}', '${IDS.firm}', 'Beta Bygg & Montage AB', '559100-2002');
+    INSERT INTO users (id, firm_id, name, email) VALUES
+      ('${IDS.erik}', '${IDS.firm}', 'Erik H.', 'erik@example.test'),
+      ('${IDS.sara}', '${IDS.firm}', 'Sara N.', 'sara@example.test');
+    INSERT INTO assignments VALUES ('${IDS.erik}', '${IDS.alfa}', 'konsult'), ('${IDS.erik}', '${IDS.beta}', 'konsult'), ('${IDS.sara}', '${IDS.alfa}', 'granskare');
+  `);
+  return { db: createPool(APP_URL), owner };
+}
+
+export async function tempStore() {
+  return new LocalDocumentStore(await mkdtemp(join(tmpdir(), 'underlag-')));
+}
+
+/** Fakturan 4711 från planen, som tolkningen skulle leverera den. */
+export function facts4711(o: Partial<InvoiceFacts> = {}): InvoiceFacts {
+  return {
+    kind: 'invoice', supplierOrgnr: '556000-0001', supplierName: 'Nordisk Kontorsservice AB', invoiceNo: '4711',
+    invoiceDate: '2026-11-03', dueDate: '2026-12-03', currency: 'SEK', netOre: 800000, vatOre: 200000, totalOre: 1000000,
+    vatRates: [25], buyerOrgnr: '559100-1001', bankgiro: '5555-1234', ocr: '47110012', channel: 'email', fields: [],
+    ...o,
+  };
+}
+
+export function sources4711(f: InvoiceFacts = facts4711()): FieldSource[] {
+  const v: Record<string, string> = {
+    supplierOrgnr: f.supplierOrgnr, invoiceNo: f.invoiceNo, invoiceDate: f.invoiceDate,
+    netOre: String(f.netOre), vatOre: String(f.vatOre), totalOre: String(f.totalOre),
+  };
+  return Object.entries(v).flatMap(([name, value], i) =>
+    ['textlager', 'llm'].map((method) => ({ name, value, page: 1, bbox: [400, 100 + i * 20, 520, 114 + i * 20] as [number, number, number, number], method, confidence: 0.99 })),
+  );
+}
+
+type Failure = 'timeout_after_create' | 'timeout_before_create' | 'reject';
+
+/** En Fortnox i minnet som kan simulera timeout, krasch och avvisning. */
+export class FakeLedger implements LedgerPort {
+  invoices: Array<{ givenNumber: string; supplierNo: string; invoiceNo: string; totalOre: number; comments: string; booked: boolean; files: string[] }> = [];
+  vouchers: Array<{ series: string; number: number; description: string }> = [];
+  suppliers: Array<{ no: string; orgnr: string }> = [];
+  failNextCreate: Failure | null = null;
+  locked: string | null = null;
+  createCalls = 0;
+  /** Gör create långsam, för att testa samtidiga workers. */
+  createDelayMs = 0;
+
+  async ensureSupplier(s: SupplierRef) {
+    if (s.ledgerSupplierNo) return s.ledgerSupplierNo;
+    const hit = this.suppliers.find((x) => x.orgnr === s.orgnr);
+    if (hit) return hit.no;
+    const no = String(this.suppliers.length + 1);
+    this.suppliers.push({ no, orgnr: s.orgnr });
+    return no;
+  }
+
+  async createSupplierInvoice(p: SupplierInvoicePayload, supplierNo: string, marker: string): Promise<LedgerRef> {
+    this.createCalls++;
+    if (this.createDelayMs) await new Promise((r) => setTimeout(r, this.createDelayMs));
+    const f = this.failNextCreate;
+    this.failNextCreate = null;
+    if (f === 'reject') throw new LedgerRejected('Kontot 9999 finns inte');
+    if (f === 'timeout_before_create') throw new LedgerUncertain('Timeout');
+    const givenNumber = String(this.invoices.length + 101);
+    this.invoices.push({ givenNumber, supplierNo, invoiceNo: p.invoiceNo, totalOre: p.totalOre, comments: `ref ${marker}`, booked: false, files: [] });
+    if (f === 'timeout_after_create') throw new LedgerUncertain('Timeout efter att fakturan skapats');
+    return { kind: 'supplier_invoice', givenNumber, supplierNo };
+  }
+
+  async findSupplierInvoice(p: SupplierInvoicePayload, supplierNo: string, marker: string) {
+    const hit = this.invoices.find((x) => x.supplierNo === supplierNo && x.invoiceNo === p.invoiceNo);
+    if (!hit) return null;
+    if (!hit.comments.includes(marker) && hit.totalOre !== p.totalOre) throw new LedgerRejected('Finns med annat innehåll');
+    return { kind: 'supplier_invoice' as const, givenNumber: hit.givenNumber, supplierNo };
+  }
+
+  async bookkeepSupplierInvoice(ref: LedgerRef) {
+    if (ref.kind !== 'supplier_invoice') throw new Error('fel typ');
+    const inv = this.invoices.find((x) => x.givenNumber === ref.givenNumber)!;
+    inv.booked = true;
+  }
+
+  async createVoucher(p: VoucherPayload, marker: string): Promise<LedgerRef> {
+    const number = this.vouchers.filter((v) => v.series === p.series).length + 1;
+    this.vouchers.push({ series: p.series, number, description: `${p.description} · ref ${marker}` });
+    return { kind: 'voucher', series: p.series, number, year: 2026 };
+  }
+
+  async findVoucher(p: VoucherPayload, marker: string) {
+    const v = this.vouchers.find((x) => x.series === p.series && x.description.includes(marker));
+    return v ? { kind: 'voucher' as const, series: v.series, number: v.number, year: 2026 } : null;
+  }
+
+  async attachFile(ref: LedgerRef, file: FileToAttach) {
+    if (ref.kind === 'supplier_invoice') this.invoices.find((x) => x.givenNumber === ref.givenNumber)!.files.push(file.filename);
+  }
+
+  async lockedThrough() {
+    return this.locked;
+  }
+}

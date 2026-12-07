@@ -229,7 +229,7 @@ describe('tolkningen i hela flödet', () => {
   it('svarta hålet: PDF in, bokförd i Fortnox ut, utan att någon rör den', async () => {
     await autoRule();
     const extraction = new ExtractionWorker(db, store, () => ledger, { llm: new FakeLlm() });
-    const app = buildApp({ db, store, ledgerFor: () => ledger, stateSecret: 's', extraction });
+    const app = buildApp({ devAuth: true, db, store, ledgerFor: () => ledger, stateSecret: 's', extraction });
     const r = await upload(app, await invoicePdf(), '?extract=now');
     expect(r.statusCode).toBe(201);
     expect(r.json().extraction).toMatchObject({ status: 'invoice', outcome: 'auto', reasons: [] });
@@ -251,7 +251,7 @@ describe('tolkningen i hela flödet', () => {
   it('utan LLM går fakturan till granskning, aldrig automatiskt', async () => {
     await autoRule();
     const extraction = new ExtractionWorker(db, store, () => ledger);
-    const app = buildApp({ db, store, ledgerFor: () => ledger, stateSecret: 's', extraction });
+    const app = buildApp({ devAuth: true, db, store, ledgerFor: () => ledger, stateSecret: 's', extraction });
     await upload(app, await invoicePdf());
     const [res] = await extraction.runOnce();
     expect(res).toMatchObject({ status: 'invoice', outcome: 'consultant', reasons: ['EXTRACTION_UNCERTAIN'] });
@@ -261,7 +261,7 @@ describe('tolkningen i hela flödet', () => {
 
   it('inskannad PDF hamnar i kön som underlag, och kan tolkas om', async () => {
     const extraction = new ExtractionWorker(db, store, () => ledger);
-    const app = buildApp({ db, store, ledgerFor: () => ledger, stateSecret: 's', extraction });
+    const app = buildApp({ devAuth: true, db, store, ledgerFor: () => ledger, stateSecret: 's', extraction });
     const up = await upload(app, await scannedPdf());
     await extraction.runOnce();
     const q = (await app.inject({ method: 'GET', url: '/queue', headers: as(IDS.erik) })).json();
@@ -272,7 +272,7 @@ describe('tolkningen i hela flödet', () => {
     expect(await extraction.runOnce()).toEqual([]);
     // Tolka om, nu med LLM: fakturan skapas men får inga källor och går till granskning.
     const withLlm = new ExtractionWorker(db, store, () => ledger, { llm: new FakeLlm() });
-    const app2 = buildApp({ db, store, ledgerFor: () => ledger, stateSecret: 's', extraction: withLlm });
+    const app2 = buildApp({ devAuth: true, db, store, ledgerFor: () => ledger, stateSecret: 's', extraction: withLlm });
     const re = await app2.inject({ method: 'POST', url: `/clients/${IDS.alfa}/documents/${up.json().documentId}/extract`, headers: as(IDS.erik) });
     expect(re.json()).toMatchObject({ status: 'invoice', outcome: 'consultant' });
     expect(re.json().reasons).toContain('EXTRACTION_UNCERTAIN');
@@ -282,7 +282,7 @@ describe('tolkningen i hela flödet', () => {
     const llm = new FakeLlm();
     llm.failWith = new Error('529 overloaded');
     const extraction = new ExtractionWorker(db, store, () => ledger, { llm, retryDelayMs: 0, maxAttempts: 2 });
-    const app = buildApp({ db, store, ledgerFor: () => ledger, stateSecret: 's', extraction });
+    const app = buildApp({ devAuth: true, db, store, ledgerFor: () => ledger, stateSecret: 's', extraction });
     await upload(app, await invoicePdf());
     expect(await extraction.runOnce()).toMatchObject([{ status: 'retry' }]);
     expect(await extraction.runOnce()).toMatchObject([{ status: 'failed' }]);
@@ -294,14 +294,14 @@ describe('tolkningen i hela flödet', () => {
     const llm = new FakeLlm();
     llm.failWith = new LlmRefused('Modellen avböjde (cyber)');
     const extraction = new ExtractionWorker(db, store, () => ledger, { llm });
-    const app = buildApp({ db, store, ledgerFor: () => ledger, stateSecret: 's', extraction });
+    const app = buildApp({ devAuth: true, db, store, ledgerFor: () => ledger, stateSecret: 's', extraction });
     await upload(app, await invoicePdf());
     expect(await extraction.runOnce()).toMatchObject([{ status: 'invoice', outcome: 'consultant' }]);
   });
 
   it('samma faktura i en ny fil blir ingen ny faktura', async () => {
     const extraction = new ExtractionWorker(db, store, () => ledger, { llm: new FakeLlm() });
-    const app = buildApp({ db, store, ledgerFor: () => ledger, stateSecret: 's', extraction });
+    const app = buildApp({ devAuth: true, db, store, ledgerFor: () => ledger, stateSecret: 's', extraction });
     const a = await upload(app, await invoicePdf(), '?extract=now');
     const b = await upload(app, await invoicePdf({ extra: ['Kopia'] }), '?extract=now');
     expect(b.json().documentId).not.toBe(a.json().documentId);
@@ -316,7 +316,7 @@ describe('tolkningen i hela flödet', () => {
     let fail = true;
     flaky.lockedThrough = async () => { if (fail) { fail = false; throw new Error('Fortnox svarar inte'); } return null; };
     const extraction = new ExtractionWorker(db, store, () => flaky, { llm: new FakeLlm(), retryDelayMs: 0 });
-    const app = buildApp({ db, store, ledgerFor: () => flaky, stateSecret: 's', extraction });
+    const app = buildApp({ devAuth: true, db, store, ledgerFor: () => flaky, stateSecret: 's', extraction });
     await upload(app, await invoicePdf());
     expect(await extraction.runOnce()).toMatchObject([{ status: 'retry', error: 'Fortnox svarar inte' }]);
     expect(await extraction.runOnce()).toMatchObject([{ status: 'invoice', duplicate: false, outcome: 'auto' }]);

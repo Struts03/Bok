@@ -6,7 +6,9 @@ import type { TokenCipher } from '../fortnox/crypto.js';
 import type { FortnoxOAuth } from '../fortnox/oauth.js';
 import { saveConnection } from '../fortnox/tokens.js';
 import type { LedgerPort } from '../ledger/port.js';
-import { approve, ConflictError, confirmBankDetails, NotAllowedError, propose, registerDocument, registerInvoice } from '../services/invoices.js';
+import { approve, ConflictError, confirmBankDetails, NotAllowedError, propose, registerDocument, registerInvoice, rejectInvoice } from '../services/invoices.js';
+import { login, logout, readCookie, SESSION_COOKIE, SESSION_HOURS, sessionUser, tooManyFailures } from '../auth/sessions.js';
+import { registerWeb } from './web.js';
 import { approveRuleVersion, createSupplier, proposeRuleVersion } from '../services/rules.js';
 import type { DocumentStore } from '../storage/documents.js';
 import type { ExtractionWorker } from '../extraction/worker.js';
@@ -20,6 +22,10 @@ export interface AppDeps {
   stateSecret: string;
   /** Tolkningen. Utan den tas underlag emot men tolkas inte. */
   extraction?: ExtractionWorker;
+  /** UTVECKLING OCH TEST: tillåt användare via rubriken x-user-id. Aldrig i drift. */
+  devAuth?: boolean;
+  /** Sätt Secure på sessionskakan (kräver https). */
+  secureCookies?: boolean;
 }
 
 type User = { id: string; name: string; clientIds: string[] };
@@ -70,16 +76,23 @@ export function buildApp(deps: AppDeps) {
   });
 
   /**
-   * UTVECKLING: användaren anges i x-user-id. Ersätts av riktig inloggning (OIDC/SSO)
-   * innan något körs mot riktiga klientdata.
+   * Inloggad användare från sessionskakan. I utveckling och test går det också att ange
+   * användaren i x-user-id (devAuth). Ändrande anrop med kaka kräver rubriken x-bok: 1,
+   * som en annan webbplats inte kan skicka (skydd mot CSRF).
    */
   async function user(req: FastifyRequest, reply: FastifyReply): Promise<User | null> {
-    const id = req.headers['x-user-id'];
-    if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/.test(id)) {
-      reply.code(401).send({ error: 'Inte inloggad' });
-      return null;
+    let u: { id: string; name: string } | null = null;
+    const token = readCookie(req.headers.cookie, SESSION_COOKIE);
+    if (token) {
+      u = await sessionUser(db, token);
+      if (u && !['GET', 'HEAD'].includes(req.method) && req.headers['x-bok'] !== '1') {
+        reply.code(403).send({ error: 'Saknar rubriken x-bok' });
+        return null;
+      }
+    } else if (deps.devAuth) {
+      const id = req.headers['x-user-id'];
+      if (typeof id === 'string' && /^[0-9a-f-]{36}$/.test(id)) u = (await db.query('SELECT id, name FROM users WHERE id = $1', [id])).rows[0] ?? null;
     }
-    const u = (await db.query('SELECT id, name FROM users WHERE id = $1', [id])).rows[0];
     if (!u) {
       reply.code(401).send({ error: 'Inte inloggad' });
       return null;
@@ -98,6 +111,55 @@ export function buildApp(deps: AppDeps) {
   }
 
   app.get('/health', async () => ({ ok: true }));
+  registerWeb(app);
+
+  app.post('/auth/login', async (req, reply) => {
+    const b = z.object({ email: z.string().email().max(200), password: z.string().min(1).max(200) }).parse(req.body);
+    if (tooManyFailures(b.email.trim().toLowerCase())) return reply.code(429).send({ error: 'För många försök. Vänta en kvart.' });
+    const r = await login(db, b.email, b.password);
+    if (!r) return reply.code(401).send({ error: 'Fel e-post eller lösenord' });
+    const cookie = `${SESSION_COOKIE}=${r.token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_HOURS * 3600}${deps.secureCookies ? '; Secure' : ''}`;
+    return reply.header('set-cookie', cookie).send({ user: r.user });
+  });
+
+  app.post('/auth/logout', async (req, reply) => {
+    const token = readCookie(req.headers.cookie, SESSION_COOKIE);
+    if (token) await logout(db, token);
+    return reply.header('set-cookie', `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`).send({ ok: true });
+  });
+
+  // Vem är inloggad, och vilka klienter hen har.
+  app.get('/me', async (req, reply) => {
+    const u = await user(req, reply);
+    if (!u) return;
+    const clients = await withClients(db, u.clientIds, async (tx) => (await tx.query(
+      `SELECT c.id, c.name, c.orgnr,
+              (SELECT count(*) FROM invoices i WHERE i.client_id = c.id AND i.status IN ('awaiting_review','blocked','awaiting_customer'))::int AS open_invoices,
+              (SELECT count(*) FROM documents d WHERE d.client_id = c.id AND d.extraction_status IN ('needs_human','failed'))::int AS open_documents,
+              EXISTS (SELECT 1 FROM ledger_connections l WHERE l.client_id = c.id) AS ledger_connected
+       FROM clients c ORDER BY c.name`)).rows);
+    return { user: { id: u.id, name: u.name }, clients };
+  });
+
+  // Läget de senaste 30 dagarna: hur mycket som gick automatiskt.
+  app.get('/overview', async (req, reply) => {
+    const u = await user(req, reply);
+    if (!u) return;
+    return withClients(db, u.clientIds, async (tx) => {
+      const r = (await tx.query(`
+        SELECT count(*)::int AS invoices,
+               count(*) FILTER (WHERE status = 'booked')::int AS booked,
+               count(*) FILTER (WHERE status IN ('awaiting_review','blocked','awaiting_customer'))::int AS open,
+               count(*) FILTER (WHERE status = 'blocked')::int AS blocked,
+               coalesce(sum(abs(total_ore)) FILTER (WHERE status = 'booked'), 0)::bigint AS booked_ore
+        FROM invoices WHERE created_at > now() - interval '30 days'`)).rows[0];
+      const auto = (await tx.query(`
+        SELECT count(DISTINCT p.invoice_id)::int AS n FROM proposals p
+        WHERE p.outcome = 'auto' AND p.created_at > now() - interval '30 days'`)).rows[0].n;
+      const docs = (await tx.query(`SELECT count(*)::int AS n FROM documents WHERE received_at > now() - interval '30 days'`)).rows[0].n;
+      return { ...r, booked_ore: Number(r.booked_ore), auto, documents: docs };
+    });
+  });
 
   // Konsultens kö över alla klienter användaren har behörighet till.
   app.get('/queue', async (req, reply) => {
@@ -242,6 +304,57 @@ export function buildApp(deps: AppDeps) {
     const b = z.object({ mode: z.enum(['shadow', 'suggest', 'auto', 'paused']) }).parse(req.body);
     await approveRuleVersion(db, a.u, a.clientId, (req.params as { id: string }).id, b.mode);
     return { ok: true };
+  });
+
+  app.post('/clients/:clientId/invoices/:id/reject', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    const b = z.object({ expectedVersion: z.number().int(), reason: z.string().min(1).max(500) }).parse(req.body);
+    await rejectInvoice(db, a.u, a.clientId, (req.params as { id: string }).id, b);
+    return { ok: true };
+  });
+
+  // Kör beslutet igen, t.ex. efter att en regel eller leverantör lagts till.
+  app.post('/clients/:clientId/invoices/:id/redecide', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    const { id } = req.params as { id: string };
+    const status = await withClients(db, [a.clientId], async (tx) => (await tx.query('SELECT status FROM invoices WHERE id = $1', [id])).rows[0]?.status);
+    if (!status) return reply.code(404).send({ error: 'Fakturan finns inte' });
+    if (!['awaiting_review', 'awaiting_customer', 'blocked', 'extracted'].includes(status)) return reply.code(409).send({ error: `Fakturan är redan ${status}` });
+    const p = await propose(db, deps.ledgerFor(a.clientId), a.clientId, id, a.u.name);
+    return { proposalId: p.proposalId, outcome: p.decision.outcome, reasons: p.decision.reasons };
+  });
+
+  // Underlag för en klient, senaste först.
+  app.get('/clients/:clientId/documents', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    return withClients(db, [a.clientId], async (tx) => ({ items: (await tx.query(
+      `SELECT d.id, d.filename, d.mime, d.channel, d.doc_type, d.received_at, d.extraction_status, d.extraction_note,
+              i.id AS invoice_id, i.status AS invoice_status, i.supplier_name, i.invoice_no, i.total_ore
+       FROM documents d LEFT JOIN invoices i ON i.document_id = d.id
+       ORDER BY d.received_at DESC LIMIT 200`)).rows.map((x) => ({ ...x, total_ore: x.total_ore == null ? null : Number(x.total_ore) })) }));
+  });
+
+  // Leverantörer med regelversioner. Versioner som väntar på godkännande syns för alla utom den som föreslog.
+  app.get('/clients/:clientId/suppliers', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    return withClients(db, [a.clientId], async (tx) => {
+      const sup = (await tx.query(`
+        SELECT s.id, s.orgnr, s.name, s.bankgiro, s.bank_details_verified_at,
+               (SELECT count(*) FROM invoices i WHERE i.supplier_id = s.id AND i.status = 'booked')::int AS booked
+        FROM suppliers s ORDER BY s.name`)).rows;
+      const versions = (await tx.query(`
+        SELECT v.id, r.supplier_id, v.version, v.account, v.vat_rate, v.limit_ore, v.mode, v.created_at, v.approved_at,
+               pu.name AS proposed_by_name, v.proposed_by, au.name AS approved_by_name
+        FROM rule_versions v JOIN rules r ON r.id = v.rule_id
+        JOIN users pu ON pu.id = v.proposed_by LEFT JOIN users au ON au.id = v.approved_by
+        ORDER BY v.version DESC`)).rows;
+      // Utan godkänd version i läge auto: förslag i läge suggest räknas som "vill bli auto" bara om någon ber om det.
+      return { items: sup.map((s) => ({ ...s, versions: versions.filter((v) => v.supplier_id === s.id).map((v) => ({ ...v, vat_rate: Number(v.vat_rate), limit_ore: v.limit_ore == null ? null : Number(v.limit_ore) })) })) };
+    });
   });
 
   // Koppla ett klientbolag till Fortnox.

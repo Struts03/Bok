@@ -5,7 +5,11 @@ Automatisk bokföring för momsregistrerade aktiebolag, byggd för en redovisnin
 | Mapp | Innehåll |
 |---|---|
 | `prototyp/index.html` | Klickbar prototyp av gränssnittet: kö, frågor till kund, period, regler, logg och kundapp. Öppna filen i webbläsaren. All data är syntetisk. |
-| `backend/` | Node 22 och TypeScript: PDF-tolkning, beslutsregler, Fortnox-koppling, utkorg utan dubbelbokning och API. Se `backend/README.md`. |
+| `backend/` | Node 22 och TypeScript: arbetsytan för konsulter, inloggning, PDF-tolkning, beslutsregler, Fortnox-koppling, utkorg utan dubbelbokning och API. Se `backend/README.md`. |
+
+## Prova med demodata
+
+Se "Prova lokalt med demodata" i `backend/README.md`. Det startar arbetsytan med en syntetisk byrå och en huvudbok i minnet i stället för Fortnox.
 
 ## Kom igång med backend
 
@@ -21,7 +25,7 @@ npm test
 
 ## Status
 
-- 68 tester, alla med syntetisk data.
+- 74 tester, alla med syntetisk data. Arbetsytan är dessutom provkörd i webbläsare på dator och mobil.
 - Fortnox-kopplingen är inte verifierad mot det riktiga API:t. Allt som behöver kontrolleras är markerat `VERIFIERA` i `backend/src/fortnox/endpoints.ts`.
 - LLM-steget i tolkningen är inte testat mot det riktiga API:t.
 - Tolkningen är bara prövad på syntetiska fakturor.

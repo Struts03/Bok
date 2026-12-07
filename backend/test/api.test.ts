@@ -18,7 +18,7 @@ beforeEach(async () => {
   ({ db, owner } = await resetDb());
   ledger = new FakeLedger();
   const store = await tempStore();
-  app = buildApp({ db, store, ledgerFor: () => ledger, stateSecret: 'test-secret' });
+  app = buildApp({ devAuth: true, db, store, ledgerFor: () => ledger, stateSecret: 'test-secret' });
   worker = new OutboxWorker(db, () => ledger, store, { reconcileGraceMs: 0 });
 });
 afterAll(async () => {

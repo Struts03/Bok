@@ -7,6 +7,7 @@ import { TokenCipher } from './fortnox/crypto.js';
 import { FortnoxHttp } from './fortnox/http.js';
 import { FortnoxOAuth } from './fortnox/oauth.js';
 import { DbTokenProvider } from './fortnox/tokens.js';
+import { MemoryLedger } from './ledger/memory.js';
 import type { LedgerPort } from './ledger/port.js';
 import { OutboxWorker } from './outbox/worker.js';
 import { LocalDocumentStore } from './storage/documents.js';
@@ -26,7 +27,15 @@ const oauth = process.env.FORTNOX_CLIENT_ID
 
 // En Fortnox-koppling per klient, så att varje klients rate limit räknas för sig.
 const ledgers = new Map<string, LedgerPort>();
+// LEDGER=memory: en demohuvudbok i minnet i stället för Fortnox, för att prova produkten lokalt.
+const memory = process.env.LEDGER === 'memory';
+if (memory) console.warn('LEDGER=memory: inget bokförs i Fortnox. Bara för demo.');
 function ledgerFor(clientId: string): LedgerPort {
+  if (memory) {
+    let l = ledgers.get(clientId);
+    if (!l) ledgers.set(clientId, (l = new MemoryLedger()));
+    return l;
+  }
   if (!oauth) throw new Error('Fortnox är inte konfigurerat (FORTNOX_CLIENT_ID saknas)');
   let l = ledgers.get(clientId);
   if (!l) {
@@ -42,7 +51,12 @@ const llm = process.env.LLM_PROVIDER === 'anthropic'
   : undefined;
 const extraction = new ExtractionWorker(db, store, ledgerFor, { llm });
 
-const app = buildApp({ db, store, ledgerFor, oauth, cipher, stateSecret: env('TOKEN_ENC_KEY'), extraction });
+const devAuth = process.env.DEV_AUTH === '1';
+if (devAuth) console.warn('DEV_AUTH=1: rubriken x-user-id godtas. Aldrig i drift.');
+const app = buildApp({
+  db, store, ledgerFor, oauth, cipher, stateSecret: env('TOKEN_ENC_KEY'), extraction,
+  devAuth, secureCookies: process.env.SECURE_COOKIES !== '0',
+});
 const worker = new OutboxWorker(db, ledgerFor, store);
 
 let running = false;

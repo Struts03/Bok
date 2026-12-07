@@ -40,6 +40,10 @@ function onlyDigits(s?: string | null) {
   return (s ?? '').replace(/\D/g, '');
 }
 
+const FIELD_LABEL: Record<string, string> = {
+  supplierOrgnr: 'säljarens org.nr', invoiceNo: 'fakturanummer', invoiceDate: 'fakturadatum', netOre: 'netto', vatOre: 'moms', totalOre: 'att betala',
+};
+
 export function runChecks(f: InvoiceFacts, ctx: DecisionContext): Check[] {
   const c: Check[] = [];
   const add = (code: string, ok: boolean, okMsg: string, failMsg: string) =>
@@ -75,7 +79,7 @@ export function runChecks(f: InvoiceFacts, ctx: DecisionContext): Check[] {
   const uncertain = weak.length > 0 || missingKey.length > 0;
   add(f.channel === 'photo' ? 'EXTRACTION_UNCERTAIN_PHOTO' : 'EXTRACTION_UNCERTAIN', !uncertain,
     'Alla nyckelfält har källa och samstämmig tolkning',
-    `Osäker tolkning: ${[...weak.map((x) => x.name), ...missingKey].join(', ')}`);
+    `Osäker tolkning: ${[...weak.map((x) => x.name), ...missingKey].map((n) => FIELD_LABEL[n] ?? n).join(', ')}`);
 
   if (f.kind === 'credit_note') c.push({ code: 'CREDIT_NOTE', level: 'fail', message: 'Kreditfakturor bokförs inte automatiskt ännu' });
 

@@ -236,6 +236,19 @@ export async function approve(db: Db, user: { id: string; name: string }, client
   });
 }
 
+/** Avvisa en faktura (t.ex. fel mottagare eller inte ett underlag). Den bokförs aldrig. */
+export async function rejectInvoice(db: Db, user: { id: string; name: string }, clientId: string, invoiceId: string, opts: { expectedVersion: number; reason: string }) {
+  return withClients(db, [clientId], async (tx) => {
+    const r = await tx.query(
+      `UPDATE invoices SET status = 'rejected', version = version + 1
+       WHERE id = $1 AND version = $2 AND status IN ('awaiting_review','blocked','awaiting_customer','extracted') RETURNING id`,
+      [invoiceId, opts.expectedVersion],
+    );
+    if (!r.rows[0]) throw new ConflictError('Fakturan har ändrats av någon annan eller går inte att avvisa i sitt läge');
+    await audit(tx, { clientId, actor: user.name, entity: 'invoice', entityId: invoiceId, action: 'rejected', data: { reason: opts.reason } });
+  });
+}
+
 /** Lösning på blockering för ändrat bankgiro: en människa bekräftar, sedan körs beslutet om. */
 export async function confirmBankDetails(db: Db, user: { id: string; name: string }, clientId: string, supplierId: string, bankgiro: string) {
   await withClients(db, [clientId], async (tx) => {

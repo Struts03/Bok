@@ -23,10 +23,39 @@ npm start              # API på :3000, tolkning och utkorg var 2:a sekund
 ```
 
 ```bash
-npm test               # 68 tester: tolkning, domän, Fortnox-HTTP, hela flödet och API
+npm test               # 74 tester: inloggning, tolkning, domän, Fortnox-HTTP, hela flödet och API
 ```
 
 Testerna behöver databasen `bokforing_test` och rollerna `app_owner` (ägare) och `app_user` (appen). Se `test/helpers.ts`.
+
+## Prova lokalt med demodata
+
+Kräver Postgres med rollerna `app_owner` och `app_user` (se `test/helpers.ts`) och en tom databas.
+
+```bash
+DATABASE_URL_OWNER=postgres://app_owner:dev@localhost:5432/bok_demo DATABASE_URL=postgres://app_user:dev@localhost:5432/bok_demo npm run demo
+```
+
+```bash
+DATABASE_URL=postgres://app_user:dev@localhost:5432/bok_demo TOKEN_ENC_KEY=$(openssl rand -base64 32) LEDGER=memory SECURE_COOKIES=0 npm start
+```
+
+Öppna http://localhost:3000 och logga in som `erik@demo.test` eller `sara@demo.test` med lösenordet `demo-losenord-2026`. Demot har en syntetisk byrå med sju underlag: vanliga fakturor, en leverantör utan regel, en kreditfaktura som inte summerar, ett nytt bankgiro, en påminnelse och en inskannad PDF. `LEDGER=memory` betyder att inget skickas till Fortnox; bokningarna hamnar i en huvudbok i minnet.
+
+Utan LLM-steget (`LLM_PROVIDER=anthropic`) går alla fakturor till granskning, eftersom två metoder krävs för automatik.
+
+## Arbetsytan
+
+Servas av backend på `/` (`web/`, inget byggsteg). Den har:
+
+- **Att göra:** fakturor och underlag som behöver en människa, över alla klienter man har behörighet till. Läget de senaste 30 dagarna. <kbd>J</kbd>/<kbd>K</kbd> och <kbd>↵</kbd>.
+- **Faktura:** originalet bredvid de utlästa fälten. Peka på ett fält så markeras var det står i PDF:en. Varför fakturan hamnade här, konteringen, godkänn (<kbd>⌘↵</kbd>) med eget konto, avvisa, lägg upp leverantör, bekräfta nytt bankgiro, kör beslutet igen, bokningen och loggen.
+- **Klient:** släpp PDF:er för att ladda upp och tolka direkt, och lista över underlag.
+- **Leverantörer och regler:** skapa och ändra regler. En regel blir automatisk först när en kollega godkänt den; knappen är avstängd för den som föreslog.
+
+## Inloggning
+
+E-post och lösenord (scrypt). Sessionen är en slumpad token i en HttpOnly-kaka i 12 timmar; bara hashen sparas. Ändrande anrop kräver rubriken `x-bok: 1`, som en annan webbplats inte kan skicka. Högst fem felaktiga försök per e-post och kvart. `DEV_AUTH=1` godtar `x-user-id` för utveckling och används av testerna.
 
 ## Vad som finns
 
@@ -95,7 +124,8 @@ Adaptern är testad mot en simulerad Fortnox (`test/fortnox-http.test.ts` och `F
 
 ## Måste göras innan riktiga klientdata
 
-- Riktig inloggning. API:t läser i dag användaren från rubriken `x-user-id`, vilket bara duger i utveckling.
+- Tvåfaktorsinloggning eller SSO för byråns konsulter, och ett sätt att bjuda in användare (i dag via databasen).
+- Spärren mot lösenordsgissning ligger i minnet och behöver delas om flera servrar körs.
 - Objektlagring i EU med objektlås i stället för lokal disk.
 - Nyckel i KMS i stället för `TOKEN_ENC_KEY`.
 - Mätning av tolkningen på riktiga fakturor innan något går automatiskt.

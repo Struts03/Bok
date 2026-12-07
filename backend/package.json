@@ -7,7 +7,8 @@
     "start": "tsx src/main.ts",
     "migrate": "tsx src/db/migrate.ts",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "demo": "tsx src/scripts/demo.ts"
   },
   "author": "",
   "license": "ISC",

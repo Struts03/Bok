@@ -171,6 +171,11 @@ export class FakeLedger implements LedgerPort {
     onProgress?.(out.length);
     return out;
   }
+  /** Verifikationsrader med datum, för momsen. */
+  ledgerRows: Array<{ account: number; debitOre: number; creditOre: number; date: string }> = [];
+  async periodRows(from: string, to: string) {
+    return this.ledgerRows.filter((r) => r.date >= from && r.date <= to).map(({ date: _d, ...r }) => r);
+  }
   /** Verifikationer (t.ex. kortköp) som bokförts innan Bok kopplades in. */
   voucherHist: HistoryVoucher[] = [];
   async voucherHistory(fromDate: string, onProgress?: (n: number) => void) {

@@ -1,4 +1,4 @@
-import type { HistoryInvoice, HistoryVoucher } from '../domain/history.js';
+import type { HistoryInvoice, HistoryRow, HistoryVoucher } from '../domain/history.js';
 /**
  * DEMO: en huvudbok i minnet, för att köra hela produkten lokalt utan Fortnox.
  * Används bara när LEDGER=memory. Allt försvinner när servern startas om.
@@ -10,6 +10,8 @@ export class MemoryLedger implements LedgerPort {
   readonly vouchers: Array<{ series: string; number: number; description: string }> = [];
   readonly payments: Array<{ number: string; invoiceRef: string; amountOre: number; date: string; info: string; booked: boolean }> = [];
   private suppliers: Array<{ no: string; orgnr: string }> = [];
+  /** Alla rader som bokförts här, med datum, för momsen. */
+  readonly rows: Array<HistoryRow & { date: string }> = [];
 
   async ensureSupplier(s: SupplierRef) {
     if (s.ledgerSupplierNo) return s.ledgerSupplierNo;
@@ -22,6 +24,7 @@ export class MemoryLedger implements LedgerPort {
   async createSupplierInvoice(p: SupplierInvoicePayload, supplierNo: string, marker: string): Promise<LedgerRef> {
     const givenNumber = String(this.invoices.length + 101);
     this.invoices.push({ givenNumber, supplierNo, invoiceNo: p.invoiceNo, totalOre: p.totalOre, comments: `ref ${marker}`, booked: false, files: [] });
+    this.rows.push(...p.lines.map((l) => ({ account: l.account, debitOre: l.debitOre, creditOre: l.creditOre, date: p.invoiceDate })));
     return { kind: 'supplier_invoice', givenNumber, supplierNo };
   }
   async findSupplierInvoice(p: SupplierInvoicePayload, supplierNo: string, marker: string) {
@@ -34,6 +37,7 @@ export class MemoryLedger implements LedgerPort {
   async createVoucher(p: VoucherPayload, marker: string): Promise<LedgerRef> {
     const number = this.vouchers.filter((v) => v.series === p.series).length + 1;
     this.vouchers.push({ series: p.series, number, description: `${p.description} · ref ${marker}` });
+    this.rows.push(...p.lines.map((l) => ({ account: l.account, debitOre: l.debitOre, creditOre: l.creditOre, date: p.transactionDate })));
     return { kind: 'voucher', series: p.series, number, year: new Date().getFullYear() };
   }
   async findVoucher(p: VoucherPayload, marker: string) {
@@ -61,6 +65,14 @@ export class MemoryLedger implements LedgerPort {
     const out = this.history.filter((h) => h.date >= fromDate);
     onProgress?.(out.length);
     return out;
+  }
+  async periodRows(from: string, to: string) {
+    const inside = (d: string) => d >= from && d <= to;
+    return [
+      ...this.rows.filter((r) => inside(r.date)),
+      ...this.voucherHist.filter((v) => inside(v.date)).flatMap((v) => v.rows),
+      ...this.history.filter((i) => inside(i.date) && i.currency === 'SEK').flatMap((i) => i.rows),
+    ].map(({ account, debitOre, creditOre }) => ({ account, debitOre, creditOre }));
   }
   /** Verifikationer (t.ex. kortköp) som bokförts innan Bok kopplades in. */
   voucherHist: HistoryVoucher[] = [];

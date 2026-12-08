@@ -23,7 +23,7 @@ npm start              # API på :3000, tolkning och utkorg var 2:a sekund
 ```
 
 ```bash
-npm test               # 177 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik och API
+npm test               # 182 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik och API
 ```
 
 Testerna behöver databasen `bokforing_test` och rollerna `app_owner` (ägare) och `app_user` (appen). Se `test/helpers.ts`.
@@ -122,6 +122,14 @@ När en konsult godkänner samma leverantör på samma konto för tredje gången
 ## Kontoförslag för nya leverantörer
 
 När en leverantör saknar regel föreslår LLM-steget kostnadskonto i BAS i samma anrop som läser underlaget, med kontonamn, en motivering och hur säkert förslaget är. Bolagets tidigare konton (historiken från Fortnox och det Bok bokfört) skickas med, så att liknande köp hamnar på samma konto. Förslaget fylls i konteringen och syns i granskningen. Det bokför aldrig något själv: utfallet är granskning tills leverantören har en godkänd regel. Osäkra förslag, och konton som inte är kostnader eller tillgångar (1100–1499, 4000–7999), fylls inte i. Är leverantören ny läggs den upp i samma steg som godkännandet, efter att uppgifterna och bankgirot kontrollerats.
+
+## Moms
+
+Under **Moms** visas bolagets perioder (månad, kvartal eller år, enligt Inställningar) med deadline enligt Skatteverket: den 12:e i andra månaden efter perioden, den 17:e i januari och augusti, och den 26 februari vid helårsredovisning. Startsidan påminner tre veckor före.
+
+För varje period finns en kontrollista: underlag i Bok som inte är bokförda, dokument som inte tolkats, bankrader utan underlag och om perioden är låst i Fortnox. **Räkna fram ur Fortnox** läser periodens verifikationer och räknar momsdeklarationens rutor enligt BAS standardkonton (ruta 05–62 och 49). Bok varnar för vanliga fel, t.ex. moms på inköp från utlandet (ruta 30) utan inköp i ruta 20–24. Deklarationen lämnas från Fortnox momsrapport. Bok lämnar inte in och bokför inte momsomföringen.
+
+Fortnox API har inga bankrader (bankkopplingens transaktioner). Bok ser dem först när de bokförts som verifikationer, eller när kontoutdraget läses in under **Bank**.
 
 ## Lär av Fortnox
 

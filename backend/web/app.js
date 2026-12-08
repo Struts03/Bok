@@ -140,6 +140,7 @@ async function route() {
     else if ((r = m(/^#\/k\/([\w-]+)\/installningar$/))) await viewSettings(r[1]);
     else if ((r = m(/^#\/k\/([\w-]+)\/bank$/))) await viewBank(r[1]);
     else if ((r = m(/^#\/k\/([\w-]+)\/utfall(?:\/(\d+))?$/))) await viewReport(r[1], Number(r[2] || 30));
+    else if ((r = m(/^#\/k\/([\w-]+)\/moms(?:\/(\d{4}-\d{2}-\d{2}))?$/))) await viewVat(r[1], r[2]);
     else await viewQueue();
   } catch (e) {
     if (e.message === 'Inte inloggad') return;
@@ -164,7 +165,7 @@ function shell(content, active = location.hash) {
       <div class="grp">Klienter</div>
       ${S.clients.map((c) => h`
         ${nl(`#/k/${c.id}/underlag`, c.name, c.open_invoices + c.open_documents ? h`<b>${c.open_invoices + c.open_documents}</b>` : '')}
-        ${active.startsWith(`#/k/${c.id}`) ? h`${nl(`#/k/${c.id}/bank`, h`<span class="mut" style="padding-left:10px">Bank</span>`, c.open_bank ? h`<b>${c.open_bank}</b>` : '')}${nl(`#/k/${c.id}/utfall`, h`<span class="mut" style="padding-left:10px">Utfall</span>`)}${nl(`#/k/${c.id}/leverantorer`, h`<span class="mut" style="padding-left:10px">Leverantörer och regler</span>`)}${nl(`#/k/${c.id}/kunder`, h`<span class="mut" style="padding-left:10px">Kundens användare</span>`)}${nl(`#/k/${c.id}/installningar`, h`<span class="mut" style="padding-left:10px">Inställningar</span>`)}` : ''}`)}
+        ${active.startsWith(`#/k/${c.id}`) ? h`${nl(`#/k/${c.id}/bank`, h`<span class="mut" style="padding-left:10px">Bank</span>`, c.open_bank ? h`<b>${c.open_bank}</b>` : '')}${nl(`#/k/${c.id}/moms`, h`<span class="mut" style="padding-left:10px">Moms</span>`)}${nl(`#/k/${c.id}/utfall`, h`<span class="mut" style="padding-left:10px">Utfall</span>`)}${nl(`#/k/${c.id}/leverantorer`, h`<span class="mut" style="padding-left:10px">Leverantörer och regler</span>`)}${nl(`#/k/${c.id}/kunder`, h`<span class="mut" style="padding-left:10px">Kundens användare</span>`)}${nl(`#/k/${c.id}/installningar`, h`<span class="mut" style="padding-left:10px">Inställningar</span>`)}` : ''}`)}
       <div class="who"><span class="who-name">${S.me.name}<br></span><button class="back" data-act="logout">Logga ut</button></div>
     </nav>
     <main id="main" tabindex="-1">${content}</main></div>`);
@@ -488,16 +489,20 @@ function actionsFor(reasons, inv, clientId) {
 async function viewDocuments(clientId) {
   const c = client(clientId);
   if (!c) throw new Error('Klienten finns inte eller du saknar behörighet');
-  const [d, mail, hs] = await Promise.all([api('GET', `/clients/${clientId}/documents`), api('GET', `/clients/${clientId}/inbox`), api('GET', `/clients/${clientId}/history`).catch(() => null)]);
+  const [d, mail, hs, vat] = await Promise.all([api('GET', `/clients/${clientId}/documents`), api('GET', `/clients/${clientId}/inbox`), api('GET', `/clients/${clientId}/history`).catch(() => null), api('GET', `/clients/${clientId}/vat`).catch(() => null)]);
   // Nästa steg efter kopplingen: lär av historiken, och godkänn det som lärts.
   const next = !c.ledger_connected || !hs ? null
     : !hs.last ? ['Lär Bok av bokföringen i Fortnox', 'Bok läser hur leverantörerna har bokförts de senaste två åren och föreslår regler. Sedan bokförs återkommande fakturor automatiskt.', 'Läs historiken']
     : hs.pendingLearned ? [`${hs.pendingLearned} regler väntar på dig`, 'Bok har lärt sig konto och moms för leverantörerna ur historiken. Godkänn dem så bokförs nya fakturor automatiskt.', 'Visa reglerna']
     : null;
+  // Momsen: påminnelse tre veckor före deadline.
+  const vatDue = vat?.due && vat.daysLeft <= 21
+    ? [`Momsen för ${vat.due.label} ska in senast ${longDate(vat.due.deadline)}`, `Om ${vat.daysLeft} ${vat.daysLeft === 1 ? 'dag' : 'dagar'}. Kontrollera att perioden är komplett innan du lämnar in från Fortnox.`, 'Visa momsen', `#/k/${clientId}/moms/${vat.due.start}`]
+    : null;
   shell(h`<div class="fadein">
     <div class="top"><div><h1>${c.name}</h1><div class="sub">Org.nr ${c.orgnr} · ${c.ledger_connected ? 'Kopplad till Fortnox' : 'Inte kopplad till Fortnox'}</div></div>
       <div class="tools">${!c.ledger_connected ? h`<a class="btn" href="/oauth/fortnox/start?clientId=${clientId}">Koppla Fortnox</a>` : ''}<a class="btn" href="#/k/${clientId}/leverantorer">Leverantörer och regler</a><a class="btn" href="#/k/${clientId}/kunder">Kundens användare</a></div></div>
-    ${next ? h`<div class="card nextstep"><div><b>${next[0]}</b><div class="small mut">${next[1]}</div></div><a class="btn pri" href="#/k/${clientId}/leverantorer">${next[2]}</a></div>` : ''}
+    ${[vatDue, next].filter(Boolean).map((x) => h`<div class="card nextstep"><div><b>${x[0]}</b><div class="small mut">${x[1]}</div></div><a class="btn pri" href="${x[3] || `#/k/${clientId}/leverantorer`}">${x[2]}</a></div>`)}
     <label class="drop" id="drop"><span class="big">+</span><b>Släpp fakturor och kvitton var som helst i fönstret</b><span class="small mut">Eller klicka för att välja. PDF eller bild. Allt tolkas direkt, och det som är säkert bokförs.</span>
       <input type="file" id="file" multiple accept="application/pdf,image/*" hidden></label>
     ${mail.address ? h`<p class="small mut mailrow">Eller mejla och vidarebefordra till ${addr(mail.address)}</p>` : ''}
@@ -869,6 +874,11 @@ async function viewSettings(clientId) {
           ${num('missing_receipt_days', 'Dagar innan kunden får en fråga', st.missing_receipt_days, 'Om ett kortköp saknar kvitto')}
         </div>
       </div>
+      <div class="card stack3"><h2 style="margin:0">Moms</h2>
+        <label class="f" style="max-width:320px">Redovisas<select class="in" name="vat_period">
+          ${[['month', 'Varje månad'], ['quarter', 'Varje kvartal'], ['year', 'En gång per år']].map(([v, l]) => h`<option value="${v}" ${v === st.vat_period ? new Raw('selected') : ''}>${l}</option>`)}</select>
+          <span class="small mut">Som det står hos Skatteverket. Styr perioderna och deadlines under Moms.</span></label>
+      </div>
       <div class="card stack3"><h2 style="margin:0">Automatik</h2>
         ${num('auto_limit_kr', 'Högsta belopp som bokförs automatiskt, kr', krShort.format(st.auto_limit_ore / 100), 'Allt över gränsen granskas, oavsett regel')}
         <label class="chkrow"><input type="checkbox" name="solo_mode" ${st.solo_mode ? new Raw('checked') : ''}>
@@ -947,6 +957,7 @@ async function viewSettings(clientId) {
       solo_mode: f.get('solo_mode') === 'on',
       bank_account: toInt('bank_account'),
       missing_receipt_days: toInt('missing_receipt_days'),
+      vat_period: f.get('vat_period'),
     };
     // Skicka bara det som ändrats, så att loggen visar just det.
     const changed = Object.fromEntries(Object.entries(body).filter(([k, v]) => st[k] !== v));
@@ -956,6 +967,49 @@ async function viewSettings(clientId) {
       toast('Inställningarna är sparade.');
       route();
     } catch (err) { fail(err); }
+  };
+}
+
+/* ---------- Moms ---------- */
+const longDate = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString('sv-SE', { day: 'numeric', month: 'long', year: 'numeric' });
+const BOXES = { '05': 'Momspliktig försäljning', 10: 'Utgående moms 25 %', 11: 'Utgående moms 12 %', 12: 'Utgående moms 6 %', 20: 'Inköp av varor från annat EU-land', 21: 'Inköp av tjänster från annat EU-land', 22: 'Inköp av tjänster från land utanför EU', 23: 'Inköp av varor i Sverige, omvänd skattskyldighet', 24: 'Övriga inköp av tjänster, omvänd skattskyldighet', 30: 'Utgående moms 25 % på inköp i ruta 20–24', 31: 'Utgående moms 12 % på inköp i ruta 20–24', 32: 'Utgående moms 6 % på inköp i ruta 20–24', 35: 'Försäljning av varor till annat EU-land', 36: 'Försäljning av varor utanför EU', 39: 'Försäljning av tjänster till annat EU-land', 40: 'Övrig försäljning av tjänster utomlands', 42: 'Övrig försäljning, momsfri', 48: 'Ingående moms att dra av', 50: 'Beskattningsunderlag vid import', 60: 'Utgående moms 25 % vid import', 61: 'Utgående moms 12 % vid import', 62: 'Utgående moms 6 % vid import' };
+const wholeKr = (ore) => krShort.format(Math.trunc(ore / 100));
+
+async function viewVat(clientId, start) {
+  const c = client(clientId);
+  if (!c) throw new Error('Klienten finns inte eller du saknar behörighet');
+  const ov = await api('GET', `/clients/${clientId}/vat`);
+  const sel = start || ov.due?.start || ov.periods[1]?.start || ov.periods[0].start;
+  const d = await api('GET', `/clients/${clientId}/vat/${sel}`);
+  const KINDV = { month: 'Månadsvis', quarter: 'Kvartalsvis', year: 'Helår' };
+  const rep = d.report;
+  const pay = rep ? Number(rep.boxes['49'] ?? 0) : null;
+  const boxes = rep ? Object.entries(rep.boxes).filter(([k]) => k !== '49').sort(([a], [b]) => Number(a) - Number(b)) : [];
+  const ICON = { ok: '✓', warn: '·', fail: '!' };
+  shell(h`<div class="fadein">
+    <div class="top"><div><h1>Moms</h1><div class="sub">${c.name} · ${KINDV[ov.kind]} · <a href="#/k/${clientId}/installningar">ändra under Inställningar</a></div></div></div>
+    ${ov.due ? h`<div class="card nextstep"><div><b>Momsen för ${ov.due.label} ska in senast ${longDate(ov.due.deadline)}</b>
+      <div class="small mut">${ov.daysLeft === 0 ? 'Det är i dag.' : `Om ${ov.daysLeft} ${ov.daysLeft === 1 ? 'dag' : 'dagar'}.`} Lämnas från momsrapporten i Fortnox. Bok kontrollerar först att perioden är komplett.</div></div>
+      ${ov.due.start !== sel ? h`<a class="btn pri" href="#/k/${clientId}/moms/${ov.due.start}">Visa perioden</a>` : ''}</div>`
+      : h`<div class="card nextstep"><div><b>Nästa deadline: ${longDate(ov.periods[0].deadline)}</b>
+      <div class="small mut">För ${ov.periods[0].label}, som pågår till och med ${longDate(ov.periods[0].end)}. Inget att deklarera just nu.</div></div></div>`}
+    <div class="tabs" style="display:flex;gap:6px;flex-wrap:wrap;margin:14px 0">${ov.periods.map((p) => h`<a style="text-decoration:none" class="btn ${p.start === sel ? 'pri' : 'ghost'} sm" href="#/k/${clientId}/moms/${p.start}">${p.label}${p.closed ? '' : ' · pågår'}</a>`)}</div>
+    <div class="grid2" style="align-items:start">
+      <div class="card stack3"><h2 style="margin:0">Är ${d.period.label} klar?</h2>
+        <span class="small mut">Deadline ${longDate(d.period.deadline)}.</span>
+        <ul class="chk">${d.checklist.map((x) => h`<li><span class="ic ${x.level}">${ICON[x.level]}</span><span>${x.text}${x.link ? h` <a href="${x.link}">Visa</a>` : ''}</span></li>`)}</ul></div>
+      <div class="card stack3"><div class="sect" style="margin:0"><h2 style="margin:0">Momsdeklarationen</h2>
+          ${d.canCompute ? h`<button class="btn ${rep ? 'ghost' : 'pri'} sm" data-act="vat-compute">${rep ? 'Räkna om' : 'Räkna fram ur Fortnox'}</button>` : ''}</div>
+        ${rep ? h`<div class="kpi"><div class="n">${wholeKr(Math.abs(pay))} kr</div><div class="l">${pay >= 0 ? 'att betala' : 'att få tillbaka'} (ruta 49)</div></div>
+          ${rep.warnings.length ? h`<ul class="chk">${rep.warnings.map((w) => h`<li><span class="ic warn">·</span><span>${w}</span></li>`)}</ul>` : ''}
+          <table class="ver vatb"><thead><tr><th>Ruta</th><th></th><th class="num">Kr</th></tr></thead><tbody>${boxes.map(([k, v]) => h`<tr><td>${k}</td><td class="small">${BOXES[Number(k)] || BOXES[k] || ''}</td><td class="num">${wholeKr(v)}</td></tr>`)}</tbody></table>
+          <span class="small mut">Räknat ur ${rep.rows_count} verifikationsrader av ${rep.computed_by}, ${when(rep.computed_at)}. Rutorna följer BAS standardkonton. Jämför med momsrapporten i Fortnox, det är den som lämnas in.</span>`
+        : h`<span class="small mut">${d.canCompute ? 'Bok läser periodens verifikationer i Fortnox och räknar fram rutorna, så att du kan jämföra med momsrapporten innan du lämnar in. Det tar en stund.' : 'Koppla Fortnox för att räkna fram rutorna.'}</span>`}
+      </div></div></div>`, `#/k/${clientId}/moms`);
+  const b = $('[data-act=vat-compute]');
+  if (b) b.onclick = async () => {
+    b.disabled = true; b.textContent = 'Läser verifikationerna…';
+    try { await api('POST', `/clients/${clientId}/vat/${sel}/compute`); toast('Momsen är framräknad.'); route(); } catch (e) { fail(e); b.disabled = false; }
   };
 }
 

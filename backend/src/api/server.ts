@@ -17,6 +17,7 @@ import { ERROR_KINDS, outcomeReport, reportAutoError } from '../services/report.
 import { approveBankRule, bankOverview, decideBankTransaction, importStatement, matchCandidates, pauseBankRule, proposeBankRule } from '../services/bank.js';
 import { approveRuleVersion, bookedWithAccount, createSupplier, proposeRuleVersion, SOLO_MIN_HISTORY } from '../services/rules.js';
 import { approveLearnedRules, historyStatus, startHistoryImport } from '../services/history.js';
+import { computeVat, vatOverview, vatPeriodDetail } from '../services/vat.js';
 import type { DocumentStore } from '../storage/documents.js';
 import type { ExtractionWorker } from '../extraction/worker.js';
 
@@ -668,6 +669,28 @@ export function buildApp(deps: AppDeps) {
     const a = await forClient(req, reply);
     if (!a) return;
     return approveLearnedRules(db, a.u, a.clientId);
+  });
+
+  // Moms: perioder och deadlines, kontrollista per period, och rutorna räknade ur huvudboken.
+  const periodStart = (req: { params: unknown }) => {
+    const { start } = req.params as { start: string };
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(start)) throw new NotAllowedError('Ogiltigt datum');
+    return start;
+  };
+  app.get('/clients/:clientId/vat', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    return vatOverview(db, a.clientId);
+  });
+  app.get('/clients/:clientId/vat/:start', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    return vatPeriodDetail(db, deps.ledgerFor(a.clientId), a.clientId, periodStart(req));
+  });
+  app.post('/clients/:clientId/vat/:start/compute', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    return computeVat(db, deps.ledgerFor(a.clientId), a.u, a.clientId, periodStart(req));
   });
 
   // Leverantörer med regelversioner. Versioner som väntar på godkännande syns för alla utom den som föreslog.

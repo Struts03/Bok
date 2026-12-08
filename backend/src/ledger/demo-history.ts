@@ -65,6 +65,16 @@ export function demoVoucherHistory(today = new Date()): HistoryVoucher[] {
         rows: [{ account: c.account, debitOre: net, creditOre: 0 }, { account: 2641, debitOre: vat, creditOre: 0 }, { account: 1930, debitOre: 0, creditOre: net + vat }],
       });
     });
+    // Försäljning varje månad, och en molntjänst från ett annat EU-land (omvänd skattskyldighet).
+    const sale = 18500000 + ((m * 7717) % 2400000);
+    out.push({
+      externalId: `1:F${m}`, date: d, description: `Kundfaktura ${2000 + m}`, referenceType: 'INVOICE',
+      rows: [{ account: 1510, debitOre: Math.round(sale * 1.25), creditOre: 0 }, { account: 3001, debitOre: 0, creditOre: sale }, { account: 2611, debitOre: 0, creditOre: Math.round(sale * 0.25) }],
+    });
+    out.push({
+      externalId: `1:E${m}`, date: d, description: 'Kortköp CLOUDNEST EU', referenceType: 'MANUAL',
+      rows: [{ account: 6540, debitOre: 42000, creditOre: 0 }, { account: 2645, debitOre: 10500, creditOre: 0 }, { account: 2614, debitOre: 0, creditOre: 10500 }, { account: 1930, debitOre: 0, creditOre: 42000 }],
+    });
   }
   return out;
 }

@@ -253,16 +253,17 @@ export class FortnoxLedger implements LedgerPort {
     return out;
   }
 
-  async voucherHistory(fromDate: string, onProgress?: (n: number) => void): Promise<HistoryVoucher[]> {
+  /** Verifikationer med rader i perioden. skip hoppar över verifikationer innan de hämtas en och en. */
+  private async vouchersBetween(from: string, to: string | null, skip: (v: FxVoucherItem) => boolean, onProgress?: (n: number) => void): Promise<HistoryVoucher[]> {
     const fy = await this.http.get<{ FinancialYears?: Array<{ Id: number | string; FromDate: string; ToDate: string }> }>(`${PATHS.financialYears}?limit=500`);
     const items: FxVoucherItem[] = [];
-    for (const y of (fy.FinancialYears ?? []).filter((x) => x.ToDate >= fromDate)) {
+    for (const y of (fy.FinancialYears ?? []).filter((x) => x.ToDate >= from && (!to || x.FromDate <= to))) {
       for (let page = 1; page < 200; page++) {
-        const q = new URLSearchParams({ financialyear: String(y.Id), fromdate: fromDate, limit: '500', page: String(page) });
+        const q = new URLSearchParams({ financialyear: String(y.Id), fromdate: from, ...(to ? { todate: to } : {}), limit: '500', page: String(page) });
         const r = await this.http.get<{ Vouchers?: FxVoucherItem[]; MetaInformation?: { '@TotalPages'?: number } }>(`${PATHS.vouchers}?${q}`);
         for (const v of r.Vouchers ?? []) {
-          if ((v.TransactionDate ?? fromDate) < fromDate) continue;
-          if (v.ReferenceType && SKIPPED_REFERENCE_TYPES.has(v.ReferenceType)) continue;
+          const d = v.TransactionDate ?? from;
+          if (d < from || (to && d > to) || skip(v)) continue;
           items.push({ ...v, Year: v.Year ?? y.Id });
         }
         if (page >= Number(r.MetaInformation?.['@TotalPages'] ?? 1)) break;
@@ -275,7 +276,7 @@ export class FortnoxLedger implements LedgerPort {
         : (await this.http.get<{ Voucher: FxVoucherItem }>(PATHS.voucher(v.VoucherSeries, Number(v.VoucherNumber), Number(v.Year)))).Voucher;
       out.push({
         externalId: `${v.Year}:${v.VoucherSeries}${v.VoucherNumber}`,
-        date: String(full.TransactionDate ?? v.TransactionDate ?? fromDate),
+        date: String(full.TransactionDate ?? v.TransactionDate ?? from),
         description: String(full.Description ?? v.Description ?? ''),
         referenceType: full.ReferenceType ?? v.ReferenceType ?? null,
         rows: (full.VoucherRows ?? []).filter((r) => !r.Removed).map((r) => ({ account: Number(r.Account), debitOre: ore(r.Debit ?? 0), creditOre: ore(r.Credit ?? 0) })),
@@ -283,6 +284,14 @@ export class FortnoxLedger implements LedgerPort {
       onProgress?.(out.length);
     }
     return out;
+  }
+
+  async voucherHistory(fromDate: string, onProgress?: (n: number) => void): Promise<HistoryVoucher[]> {
+    return this.vouchersBetween(fromDate, null, (v) => !!v.ReferenceType && SKIPPED_REFERENCE_TYPES.has(v.ReferenceType), onProgress);
+  }
+
+  async periodRows(from: string, to: string, onProgress?: (n: number) => void) {
+    return (await this.vouchersBetween(from, to, () => false, onProgress)).flatMap((v) => v.rows);
   }
 
   async lockedThrough(): Promise<string | null> {

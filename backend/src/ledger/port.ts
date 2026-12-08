@@ -98,4 +98,6 @@ export interface LedgerPort {
   supplierInvoiceHistory?(fromDate: string, onProgress?: (n: number) => void): Promise<HistoryInvoice[]>;
   /** Verifikationer från och med datumet som inte skapats av reskontran, med rader. Valfri. */
   voucherHistory?(fromDate: string, onProgress?: (n: number) => void): Promise<HistoryVoucher[]>;
+  /** Alla verifikationsrader med transaktionsdatum i perioden, oavsett typ. Valfri. Används för momsen. */
+  periodRows?(from: string, to: string, onProgress?: (n: number) => void): Promise<Array<{ account: number; debitOre: number; creditOre: number }>>;
 }

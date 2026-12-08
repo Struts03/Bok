@@ -88,6 +88,7 @@ tr.row.sel td{background:color-mix(in srgb,var(--sf2) 70%,var(--hl))}
 .ic.ok{background:var(--grnb);color:var(--grn)}.ic.warn{background:var(--ambb);color:var(--amb)}.ic.fail{background:var(--redb);color:var(--red)}
 .ver td,.ver th{padding:7px 8px}
 .ver{table-layout:fixed}.ver th:first-child{width:56%}
+.vatb th:first-child{width:52px}.vatb th:last-child{width:110px}
 .ver select{border:1px solid var(--ln);background:var(--sf);border-radius:7px;padding:4px 6px;font-size:14px;width:100%;text-overflow:ellipsis}
 .stack3{display:grid;gap:14px}
 .conf{display:flex;align-items:center;gap:10px;font-size:13px}

@@ -23,7 +23,7 @@ npm start              # API på :3000, tolkning och utkorg var 2:a sekund
 ```
 
 ```bash
-npm test               # 184 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik och API
+npm test               # 189 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik, moms, avstämning och API
 ```
 
 Testerna behöver databasen `bokforing_test` och rollerna `app_owner` (ägare) och `app_user` (appen). Se `test/helpers.ts`.
@@ -134,6 +134,21 @@ Under **Moms** visas bolagets perioder (månad, kvartal eller år, enligt Instä
 För varje period finns en kontrollista: underlag i Bok som inte är bokförda, dokument som inte tolkats, bankrader utan underlag och om perioden är låst i Fortnox. **Räkna fram ur Fortnox** läser periodens verifikationer och räknar momsdeklarationens rutor enligt BAS standardkonton (ruta 05–62 och 49). Bok varnar för vanliga fel, t.ex. moms på inköp från utlandet (ruta 30) utan inköp i ruta 20–24. Deklarationen lämnas från Fortnox momsrapport. Bok lämnar inte in och bokför inte momsomföringen.
 
 Fortnox API har inga bankrader (bankkopplingens transaktioner). Bok ser dem först när de bokförts som verifikationer, eller när kontoutdraget läses in under **Bank**.
+
+## Avstämning
+
+Bok håller en egen kopia av huvudboken i Fortnox: räkenskapsåren, kontoplanen med ingående balanser och alla verifikationer för innevarande och föregående räkenskapsår. Första hämtningen startas med **Hämta bokföringen** under **Avstämning** och tar några minuter, eftersom varje verifikation läses för sig. Sedan hämtas bara nya verifikationer, av sig själv var tolfte timme. Fortnox läses, inget skrivs.
+
+På kopian gör Bok det en redovisningskonsult gör varje månad:
+
+- Varje verifikation ska gå jämnt ut.
+- De ingående balanserna ska finnas och gå jämnt ut. Gör de inte det är föregående år inte avslutat.
+- Bankkontot får inte vara negativt.
+- Efter varje avslutad momsperiod ska momskontona 2610–2649 vara omförda till 2650. Står moms kvar efter deadline är det fel, före deadline en påminnelse. Ett missat kvartal flaggas en gång, inte för varje kvartal efter.
+- Kundfordringarna på 1510 ska stämma med obetalda kundfakturor, om kundreskontran går att läsa.
+- Saldot på skattekontot 1630 visas, för att jämföras med Skatteverket.
+
+Sidan visar också resultatet hittills, bolagsskatten om året slutade i dag (20,6 %, före bokslutsdispositioner), banken och momsen enligt bokföringen, och balansräkningen med årets resultat som skillnad mellan sidorna. Behörigheten `bookkeeping` räcker.
 
 ## Lär av Fortnox
 

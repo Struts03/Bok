@@ -3,7 +3,8 @@ import type { HistoryInvoice, HistoryRow, HistoryVoucher } from '../domain/histo
  * DEMO: en huvudbok i minnet, för att köra hela produkten lokalt utan Fortnox.
  * Används bara när LEDGER=memory. Allt försvinner när servern startas om.
  */
-import type { CustomerInvoice, FileToAttach, LedgerPort, LedgerRef, SupplierInvoicePayload, SupplierPaymentPayload, SupplierRef, VoucherPayload } from './port.js';
+import { DEMO_ACCOUNT_NAMES, demoLedgerVouchers } from './demo-history.js';
+import type { CustomerInvoice, FileToAttach, LedgerAccount, LedgerPort, LedgerRef, LedgerYear, SupplierInvoicePayload, SupplierPaymentPayload, SupplierRef, VoucherPayload } from './port.js';
 
 export class MemoryLedger implements LedgerPort {
   readonly invoices: Array<{ givenNumber: string; supplierNo: string; invoiceNo: string; totalOre: number; comments: string; booked: boolean; files: string[] }> = [];
@@ -65,6 +66,34 @@ export class MemoryLedger implements LedgerPort {
     const out = this.history.filter((h) => h.date >= fromDate);
     onProgress?.(out.length);
     return out;
+  }
+  /** Demo: innevarande och föregående kalenderår, med ingående balans på bank och eget kapital. */
+  async financialYears(): Promise<LedgerYear[]> {
+    const y = new Date().getUTCFullYear();
+    return [y, y - 1].map((n) => ({ id: String(n), from: `${n}-01-01`, to: `${n}-12-31` }));
+  }
+  private allVouchers() {
+    const booked = this.rows.length ? [{ externalId: 'BOK', date: this.rows[0]!.date, description: 'Bokfört av Bok', referenceType: 'MANUAL', rows: this.rows }] : [];
+    return demoLedgerVouchers(this.history, this.voucherHist, booked);
+  }
+  async accounts(yearId: string): Promise<LedgerAccount[]> {
+    // Ingående balans: allt bokfört före året på balanskontona, plus aktiekapital och startkassa.
+    const before = this.allVouchers().filter((v) => v.date < `${yearId}-01-01`).flatMap((v) => v.rows);
+    const ib = new Map<number, number>([[1930, 25_000_00], [2081, -25_000_00]]);
+    let result = 0;
+    for (const r of before) {
+      if (r.account < 3000) ib.set(r.account, (ib.get(r.account) ?? 0) + r.debitOre - r.creditOre);
+      else result += r.debitOre - r.creditOre;
+    }
+    ib.set(2091, (ib.get(2091) ?? 0) + result);
+    const numbers = new Set([...Object.keys(DEMO_ACCOUNT_NAMES).map(Number), ...ib.keys()]);
+    return [...numbers].map((n) => ({ number: n, name: DEMO_ACCOUNT_NAMES[n] ?? `Konto ${n}`, ibOre: n < 3000 ? ib.get(n) ?? 0 : null, sru: null }));
+  }
+  async yearVouchers(year: LedgerYear, known: Set<string>) {
+    return this.allVouchers()
+      .filter((v) => v.date >= year.from && v.date <= year.to)
+      .map((v) => ({ ...v, externalId: `${year.id}:${v.externalId}` }))
+      .filter((v) => !known.has(v.externalId));
   }
   async periodRows(from: string, to: string) {
     const inside = (d: string) => d >= from && d <= to;

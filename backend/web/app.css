@@ -257,3 +257,5 @@ table.weeks td:nth-child(3){width:40%}
 .nextstep{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:14px}
 .nextstep .btn{flex:0 0 auto;white-space:nowrap}
 @media (max-width:640px){.nextstep{flex-direction:column;align-items:flex-start}}
+
+.bsheet{display:grid;grid-template-columns:1fr 1fr;gap:28px}@media(max-width:760px){.bsheet{grid-template-columns:1fr}}

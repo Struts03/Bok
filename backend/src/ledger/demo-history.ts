@@ -103,3 +103,59 @@ export function demoCustomerInvoices(today = new Date()): { unpaid: CustomerInvo
   }
   return { unpaid, paid };
 }
+
+/**
+ * Hela demohuvudboken som verifikationer: historiken ovan, betalningar av leverantörs- och
+ * kundfakturor, och momsredovisning varje kvartal utom det senast avslutade (så att avstämningen
+ * har något att påpeka).
+ */
+export function demoLedgerVouchers(history: HistoryInvoice[], vouchers: HistoryVoucher[], booked: HistoryVoucher[], today = new Date()): HistoryVoucher[] {
+  const t = today.toISOString().slice(0, 10);
+  const plus = (d: string, n: number) => new Date(Date.parse(d) + n * 86_400_000).toISOString().slice(0, 10);
+  const out: HistoryVoucher[] = [...vouchers, ...booked];
+  for (const i of history.filter((x) => x.currency === 'SEK')) {
+    out.push({ externalId: `L${i.externalId}`, date: i.date, description: `Leverantörsfaktura ${i.supplierName}`, referenceType: 'SUPPLIERINVOICE', rows: i.rows });
+    if (plus(i.date, 25) < t) {
+      out.push({ externalId: `LB${i.externalId}`, date: plus(i.date, 25), description: `Betalning ${i.supplierName}`, referenceType: 'SUPPLIERPAYMENT',
+        rows: [{ account: 2440, debitOre: i.totalOre, creditOre: 0 }, { account: 1930, debitOre: 0, creditOre: i.totalOre }] });
+    }
+  }
+  for (const v of vouchers.filter((x) => x.referenceType === 'INVOICE')) {
+    const amount = v.rows.find((r) => r.account === 1510)!.debitOre;
+    if (plus(v.date, 60) < t) {
+      out.push({ externalId: `KB${v.externalId}`, date: plus(v.date, 32), description: `Inbetalning ${v.description}`, referenceType: 'INVOICEPAYMENT',
+        rows: [{ account: 1930, debitOre: amount, creditOre: 0 }, { account: 1510, debitOre: 0, creditOre: amount }] });
+    }
+  }
+  // Momsredovisning per kvartal: 2610–2649 förs till 2650, och betalas från skattekontot.
+  const quarters: string[] = [];
+  for (let d = new Date(Date.UTC(today.getUTCFullYear() - 2, 0, 1)); ; d.setUTCMonth(d.getUTCMonth() + 3)) {
+    const end = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 3, 0)).toISOString().slice(0, 10);
+    if (end >= t) break;
+    quarters.push(end);
+  }
+  let from = '0000-00-00';
+  for (const end of quarters.slice(0, -1)) {
+    const net = new Map<number, number>();
+    for (const v of out) if (v.date > from && v.date <= end) for (const r of v.rows) if (r.account >= 2610 && r.account <= 2649) net.set(r.account, (net.get(r.account) ?? 0) + r.debitOre - r.creditOre);
+    const rows = [...net].filter(([, n]) => n !== 0).map(([account, n]) => ({ account, debitOre: n < 0 ? -n : 0, creditOre: n > 0 ? n : 0 }));
+    const total = [...net.values()].reduce((s, n) => s + n, 0);
+    rows.push({ account: 2650, debitOre: total > 0 ? total : 0, creditOre: total < 0 ? -total : 0 });
+    out.push({ externalId: `M${end}`, date: end, description: `Momsredovisning ${end}`, referenceType: 'MANUAL', rows });
+    if (total < 0) out.push({ externalId: `MI${end}`, date: plus(end, 40), description: 'Inbetalning till skattekontot', referenceType: 'MANUAL',
+      rows: [{ account: 1630, debitOre: -total, creditOre: 0 }, { account: 1930, debitOre: 0, creditOre: -total }] });
+    out.push({ externalId: `MS${end}`, date: plus(end, 43), description: 'Moms dragen från skattekontot', referenceType: 'MANUAL',
+      rows: [{ account: 2650, debitOre: total < 0 ? -total : 0, creditOre: total > 0 ? total : 0 }, { account: 1630, debitOre: total > 0 ? total : 0, creditOre: total < 0 ? -total : 0 }] });
+    from = end;
+  }
+  return out.filter((v) => v.date < t);
+}
+
+/** Kontonamn i demon, enligt BAS. */
+export const DEMO_ACCOUNT_NAMES: Record<number, string> = {
+  1510: 'Kundfordringar', 1630: 'Avräkning för skatter och avgifter (skattekonto)', 1930: 'Företagskonto', 2081: 'Aktiekapital', 2091: 'Balanserad vinst eller förlust',
+  2440: 'Leverantörsskulder', 2611: 'Utgående moms på försäljning inom Sverige, 25 %', 2614: 'Utgående moms omvänd skattskyldighet, 25 %', 2641: 'Debiterad ingående moms',
+  2645: 'Beräknad ingående moms på förvärv från utlandet', 2650: 'Redovisningskonto för moms', 2893: 'Skulder till närstående personer',
+  3001: 'Försäljning inom Sverige, 25 % moms', 5010: 'Lokalhyra', 5410: 'Förbrukningsinventarier', 5611: 'Drivmedel för personbilar', 5615: 'Leasing av personbilar',
+  5800: 'Resekostnader', 6110: 'Kontorsmateriel', 6212: 'Mobiltelefon', 6530: 'Redovisningstjänster', 6540: 'IT-tjänster',
+};

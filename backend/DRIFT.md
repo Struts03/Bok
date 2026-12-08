@@ -92,6 +92,7 @@ Prova sedan i ett testbolag hos Fortnox innan ditt riktiga bolag kopplas:
    - att filen sitter på verifikationen.
 3. Stoppa appen mitt i en bokning (`docker compose stop app`) och starta igen. Bokningen ska hittas via vårt id och inte skapas två gånger.
 4. Lås en period i Fortnox och bokför ett underlag i den. Det ska stoppas, inte bokas.
+5. Öppna **Avstämning** och tryck **Hämta bokföringen**. Jämför sedan med Fortnox: antalet verifikationer i räkenskapsåret, saldot på 1930 och balansräkningen. Saknas ingående balanser (Fortnox fält `BalanceBroughtForward`, markerat `VERIFIERA`) varnar Bok för det.
 
 ## 5. Slå på LLM-tolkningen
 

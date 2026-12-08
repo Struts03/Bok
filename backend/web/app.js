@@ -142,6 +142,7 @@ async function route() {
     else if ((r = m(/^#\/k\/([\w-]+)\/utfall(?:\/(\d+))?$/))) await viewReport(r[1], Number(r[2] || 30));
     else if ((r = m(/^#\/k\/([\w-]+)\/moms(?:\/(\d{4}-\d{2}-\d{2}))?$/))) await viewVat(r[1], r[2]);
     else if ((r = m(/^#\/k\/([\w-]+)\/kundfakturor$/))) await viewReceivables(r[1]);
+    else if ((r = m(/^#\/k\/([\w-]+)\/avstamning$/))) await viewClosing(r[1]);
     else await viewQueue();
   } catch (e) {
     if (e.message === 'Inte inloggad') return;
@@ -166,7 +167,7 @@ function shell(content, active = location.hash) {
       <div class="grp">Klienter</div>
       ${S.clients.map((c) => h`
         ${nl(`#/k/${c.id}/underlag`, c.name, c.open_invoices + c.open_documents ? h`<b>${c.open_invoices + c.open_documents}</b>` : '')}
-        ${active.startsWith(`#/k/${c.id}`) ? h`${nl(`#/k/${c.id}/bank`, h`<span class="mut" style="padding-left:10px">Bank</span>`, c.open_bank ? h`<b>${c.open_bank}</b>` : '')}${nl(`#/k/${c.id}/kundfakturor`, h`<span class="mut" style="padding-left:10px">Kundfakturor</span>`)}${nl(`#/k/${c.id}/moms`, h`<span class="mut" style="padding-left:10px">Moms</span>`)}${nl(`#/k/${c.id}/utfall`, h`<span class="mut" style="padding-left:10px">Utfall</span>`)}${nl(`#/k/${c.id}/leverantorer`, h`<span class="mut" style="padding-left:10px">Leverantörer och regler</span>`)}${nl(`#/k/${c.id}/kunder`, h`<span class="mut" style="padding-left:10px">Kundens användare</span>`)}${nl(`#/k/${c.id}/installningar`, h`<span class="mut" style="padding-left:10px">Inställningar</span>`)}` : ''}`)}
+        ${active.startsWith(`#/k/${c.id}`) ? h`${nl(`#/k/${c.id}/bank`, h`<span class="mut" style="padding-left:10px">Bank</span>`, c.open_bank ? h`<b>${c.open_bank}</b>` : '')}${nl(`#/k/${c.id}/kundfakturor`, h`<span class="mut" style="padding-left:10px">Kundfakturor</span>`)}${nl(`#/k/${c.id}/moms`, h`<span class="mut" style="padding-left:10px">Moms</span>`)}${nl(`#/k/${c.id}/avstamning`, h`<span class="mut" style="padding-left:10px">Avstämning</span>`)}${nl(`#/k/${c.id}/utfall`, h`<span class="mut" style="padding-left:10px">Utfall</span>`)}${nl(`#/k/${c.id}/leverantorer`, h`<span class="mut" style="padding-left:10px">Leverantörer och regler</span>`)}${nl(`#/k/${c.id}/kunder`, h`<span class="mut" style="padding-left:10px">Kundens användare</span>`)}${nl(`#/k/${c.id}/installningar`, h`<span class="mut" style="padding-left:10px">Inställningar</span>`)}` : ''}`)}
       <div class="who"><span class="who-name">${S.me.name}<br></span><button class="back" data-act="logout">Logga ut</button></div>
     </nav>
     <main id="main" tabindex="-1">${content}</main></div>`);
@@ -1022,6 +1023,58 @@ async function viewReceivables(clientId, fresh = false) {
   </div>`, `#/k/${clientId}/kundfakturor`);
   const f = $('[data-act=rc-fresh]');
   if (f) f.onclick = () => viewReceivables(clientId, true).catch(fail);
+}
+
+/* ---------- Avstämning ---------- */
+const ICON = { ok: ['ok', '✓'], info: ['', 'i'], warn: ['warn', '!'], fail: ['fail', '!'] };
+async function viewClosing(clientId) {
+  const c = client(clientId);
+  if (!c) throw new Error('Klienten finns inte eller du saknar behörighet');
+  const r = await api('GET', `/clients/${clientId}/closing`);
+  const here = `#/k/${clientId}/avstamning`;
+  const running = r.sync?.status === 'running';
+  const syncLine = running ? `Hämtar bokföringen från Fortnox · ${plural(r.sync.progress, 'verifikation', 'verifikationer')} hittills`
+    : r.sync?.status === 'failed' ? `Senaste hämtningen misslyckades: ${r.sync.error}`
+    : r.lastDone ? `Bokföringen hämtad ${when(r.lastDone)}` : 'Bokföringen är inte hämtad ännu';
+  const head = h`<div class="top"><div><h1>Avstämning</h1><div class="sub">${c.name} · ${syncLine}</div></div>
+    <div class="tools"><button class="btn${r.year ? '' : ' pri'}" data-act="sync" ${running ? 'disabled' : ''}>${running ? 'Hämtar …' : r.year ? 'Hämta nytt' : 'Hämta bokföringen'}</button></div></div>`;
+  if (!r.review) {
+    shell(h`<div class="fadein">${head}<div class="card stack3"><b>Bok stämmer av bokföringen som en redovisningskonsult</b>
+      <span class="small mut">Bok läser kontoplanen, de ingående balanserna och alla verifikationer för innevarande och föregående räkenskapsår från Fortnox. Inget skrivs. Sedan kontrollerar Bok varje månad att verifikationerna går jämnt ut, att föregående år är avslutat, att momsen är redovisad, att kundfordringarna stämmer och att banken inte är negativ. Första hämtningen tar några minuter, sedan hämtas bara nya verifikationer, av sig själv två gånger om dygnet.</span></div></div>`, here);
+  } else {
+    const { review: rv, year } = r;
+    const k = rv.kpis;
+    const issues = rv.checks.filter((x) => x.level === 'fail' || x.level === 'warn').length;
+    const ok = rv.checks.filter((x) => x.level === 'ok');
+    const sheet = (from, to) => rv.balanceSheet.filter((a) => a.number >= from && a.number <= to);
+    // Årets resultat förs till eget kapital först i bokslutet. Till dess är det skillnaden mellan sidorna.
+    const yearResult = rv.balanceSheet.reduce((s, a) => s + a.ore, 0);
+    const side = (title, rows, sign) => h`<div><div class="small mut" style="margin:4px 0 6px;text-transform:uppercase;letter-spacing:.06em;font-size:11px">${title}</div>
+      <table><tbody>${rows.map((a) => h`<tr><td class="nw" style="width:52px">${a.number ?? ''}</td><td>${a.name}</td><td class="num">${wholeKr(sign * a.ore)}</td></tr>`)}
+      <tr><td></td><td><b style="font-weight:500">Summa</b></td><td class="num"><b style="font-weight:500">${wholeKr(sign * rows.reduce((s, a) => s + a.ore, 0))}</b></td></tr></tbody></table></div>`;
+    shell(h`<div class="fadein">${head}
+      <div class="kpis">
+        <div class="card kpi"><div class="n">${wholeKr(k.resultBeforeTaxOre)} <small>kr</small></div><div class="l">Resultat före skatt</div><div class="c">${longDate(year.from)} – ${longDate(rv.asOf)}, omsättning ${wholeKr(k.revenueOre)} kr</div></div>
+        <div class="card kpi"><div class="n">${wholeKr(k.estimatedTaxOre)} <small>kr</small></div><div class="l">Bolagsskatt om året slutade i dag</div><div class="c">20,6 % av resultatet, före bokslutsdispositioner</div></div>
+        <div class="card kpi"><div class="n" style="${k.bankOre < 0 ? 'color:var(--red)' : ''}">${wholeKr(k.bankOre)} <small>kr</small></div><div class="l">Bank enligt bokföringen</div><div class="c">konto ${r.bankAccount}, jämför med saldot i banken</div></div>
+        <div class="card kpi"><div class="n">${wholeKr(Math.abs(k.vatOre))} <small>kr</small></div><div class="l">${k.vatOre > 0 ? 'Moms att få tillbaka' : 'Moms att betala'}</div><div class="c">2610–2650, redovisad och oredovisad</div></div>
+      </div>
+      <div class="card stack3"><b>${issues ? plural(issues, 'sak behöver din blick', 'saker behöver din blick') : 'Bokföringen ser ren ut'}</b>
+        <ul class="chk">${rv.checks.filter((x) => x.level !== 'ok').map((x) => h`<li><span class="ic ${ICON[x.level][0]}">${ICON[x.level][1]}</span><span>${x.title}${x.detail ? h`<div class="small mut">${x.detail}</div>` : ''}</span></li>`)}</ul>
+        ${ok.length ? h`<details class="small mut"><summary>${plural(ok.length, 'kontroll godkänd', 'kontroller godkända')}</summary><ul class="chk" style="margin-top:6px">${ok.map((x) => h`<li><span class="ic ok">✓</span><span>${x.title}</span></li>`)}</ul></details>` : ''}
+      </div>
+      <div class="card" style="margin-top:16px"><b>Balansräkning ${longDate(rv.asOf)}</b><div class="small mut" style="margin-bottom:8px">${plural(year.vouchers, 'verifikation', 'verifikationer')} i räkenskapsåret ${year.from} – ${year.to}. Årets resultat förs till eget kapital i bokslutet.</div>
+        <div class="bsheet">${side('Tillgångar', sheet(1000, 1999), 1)}${side('Eget kapital och skulder', [...sheet(2000, 2999), ...(yearResult ? [{ number: null, name: 'Årets resultat hittills (före bokslut)', ore: -yearResult }] : [])], -1)}</div></div>
+      <p class="small mut" style="margin-top:14px">Avstämningen görs på Boks kopia av bokföringen i Fortnox. Rättelser görs i Fortnox, och syns här efter nästa hämtning.</p>
+    </div>`, here);
+  }
+  const b = $('[data-act=sync]');
+  if (b) b.onclick = async () => {
+    b.disabled = true;
+    try { await api('POST', `/clients/${clientId}/ledger/sync`); } catch (e) { if (!/hämtas redan/.test(e.message)) return fail(e); }
+    await viewClosing(clientId);
+  };
+  if (running) setTimeout(() => { if (location.hash === here) viewClosing(clientId).catch(fail); }, 2500);
 }
 
 /* ---------- Moms ---------- */

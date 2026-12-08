@@ -8,6 +8,8 @@ import {
   type SupplierInvoicePayload,
   type SupplierPaymentPayload,
   type CustomerInvoice,
+  type LedgerAccount,
+  type LedgerYear,
   type SupplierRef,
   type VoucherPayload,
 } from '../ledger/port.js';
@@ -256,10 +258,10 @@ export class FortnoxLedger implements LedgerPort {
   }
 
   /** Verifikationer med rader i perioden. skip hoppar över verifikationer innan de hämtas en och en. */
-  private async vouchersBetween(from: string, to: string | null, skip: (v: FxVoucherItem) => boolean, onProgress?: (n: number) => void): Promise<HistoryVoucher[]> {
+  private async vouchersBetween(from: string, to: string | null, skip: (v: FxVoucherItem) => boolean, onProgress?: (n: number) => void, onlyYear?: string): Promise<HistoryVoucher[]> {
     const fy = await this.http.get<{ FinancialYears?: Array<{ Id: number | string; FromDate: string; ToDate: string }> }>(`${PATHS.financialYears}?limit=500`);
     const items: FxVoucherItem[] = [];
-    for (const y of (fy.FinancialYears ?? []).filter((x) => x.ToDate >= from && (!to || x.FromDate <= to))) {
+    for (const y of (fy.FinancialYears ?? []).filter((x) => x.ToDate >= from && (!to || x.FromDate <= to) && (!onlyYear || String(x.Id) === onlyYear))) {
       for (let page = 1; page < 200; page++) {
         const q = new URLSearchParams({ financialyear: String(y.Id), fromdate: from, ...(to ? { todate: to } : {}), limit: '500', page: String(page) });
         const r = await this.http.get<{ Vouchers?: FxVoucherItem[]; MetaInformation?: { '@TotalPages'?: number } }>(`${PATHS.vouchers}?${q}`);
@@ -294,6 +296,29 @@ export class FortnoxLedger implements LedgerPort {
 
   async periodRows(from: string, to: string, onProgress?: (n: number) => void) {
     return (await this.vouchersBetween(from, to, () => false, onProgress)).flatMap((v) => v.rows);
+  }
+
+  async financialYears(): Promise<LedgerYear[]> {
+    const r = await this.http.get<{ FinancialYears?: Array<{ Id: number | string; FromDate: string; ToDate: string }> }>(`${PATHS.financialYears}?limit=500`);
+    return (r.FinancialYears ?? []).map((y) => ({ id: String(y.Id), from: y.FromDate, to: y.ToDate }));
+  }
+
+  /** VERIFIERA i ett bolag: att listan har BalanceBroughtForward. Saknas den blir ingående balans null. */
+  async accounts(yearId: string): Promise<LedgerAccount[]> {
+    const out: LedgerAccount[] = [];
+    for (let page = 1; page < 50; page++) {
+      const r = await this.http.get<{ Accounts?: Array<{ Number: number | string; Description?: string; BalanceBroughtForward?: number | string | null; SRU?: number | string | null }>; MetaInformation?: { '@TotalPages'?: number } }>(
+        `/accounts?${new URLSearchParams({ financialyear: yearId, limit: '500', page: String(page) })}`);
+      for (const a of r.Accounts ?? []) {
+        out.push({ number: Number(a.Number), name: a.Description ?? '', ibOre: a.BalanceBroughtForward == null ? null : ore(a.BalanceBroughtForward), sru: a.SRU ? String(a.SRU) : null });
+      }
+      if (page >= Number(r.MetaInformation?.['@TotalPages'] ?? 1)) break;
+    }
+    return out;
+  }
+
+  async yearVouchers(year: LedgerYear, known: Set<string>, onProgress?: (n: number) => void) {
+    return this.vouchersBetween(year.from, year.to, (v) => known.has(`${v.Year ?? year.id}:${v.VoucherSeries}${v.VoucherNumber}`), onProgress, year.id);
   }
 
   async customerInvoices(paidSince: string) {

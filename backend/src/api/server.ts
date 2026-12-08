@@ -19,6 +19,7 @@ import { approveRuleVersion, bookedWithAccount, createSupplier, proposeRuleVersi
 import { approveLearnedRules, historyStatus, startHistoryImport } from '../services/history.js';
 import { computeVat, vatOverview, vatPeriodDetail } from '../services/vat.js';
 import { receivables } from '../services/receivables.js';
+import { closingStatus, startLedgerSync } from '../services/ledger-copy.js';
 import type { DocumentStore } from '../storage/documents.js';
 import type { ExtractionWorker } from '../extraction/worker.js';
 
@@ -699,6 +700,19 @@ export function buildApp(deps: AppDeps) {
     const a = await forClient(req, reply);
     if (!a) return;
     return receivables(db, deps.ledgerFor(a.clientId), a.clientId, { fresh: (req.query as { fresh?: string }).fresh === '1' });
+  });
+
+  // Avstämning på Boks kopia av huvudboken, och hämtning av kopian.
+  app.get('/clients/:clientId/closing', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    return closingStatus(db, deps.ledgerFor(a.clientId), a.clientId);
+  });
+  app.post('/clients/:clientId/ledger/sync', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    const { syncId } = await startLedgerSync(db, deps.ledgerFor(a.clientId), a.u.name, a.clientId);
+    return reply.code(202).send({ syncId });
   });
 
   // Leverantörer med regelversioner. Versioner som väntar på godkännande syns för alla utom den som föreslog.

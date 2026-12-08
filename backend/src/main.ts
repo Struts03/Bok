@@ -10,6 +10,7 @@ import { FortnoxHttp } from './fortnox/http.js';
 import { FortnoxOAuth } from './fortnox/oauth.js';
 import { DbTokenProvider } from './fortnox/tokens.js';
 import { MemoryLedger } from './ledger/memory.js';
+import { startLedgerSync } from './services/ledger-copy.js';
 import { demoCustomerInvoices, demoLedgerHistory, demoVoucherHistory } from './ledger/demo-history.js';
 import type { LedgerPort } from './ledger/port.js';
 import { OutboxWorker } from './outbox/worker.js';
@@ -102,6 +103,18 @@ async function bankRound() {
   }
 }
 
+// Boks kopia av huvudboken hålls färsk: var tolfte timme för varje bolag med Fortnox kopplat.
+const SYNC_EVERY_MS = 60 * 60_000;
+let lastSyncRound = 0;
+async function ledgerSyncRound() {
+  if (Date.now() - lastSyncRound < SYNC_EVERY_MS) return;
+  lastSyncRound = Date.now();
+  const stale = (await db.query("SELECT client_id FROM clients_needing_ledger_sync('12 hours')")).rows as Array<{ client_id: string }>;
+  for (const { client_id } of stale) {
+    await startLedgerSync(db, ledgerFor(client_id), 'automatisk hämtning', client_id).then((r) => r.done).catch((e) => console.error('Hämtning av bokföringen:', (e as Error).message));
+  }
+}
+
 let running = false;
 const timer = setInterval(async () => {
   if (running) return;
@@ -110,6 +123,7 @@ const timer = setInterval(async () => {
     await extraction.runOnce();
     await worker.runOnce();
     await bankRound();
+    await ledgerSyncRound();
   } catch (e) {
     console.error('Bakgrundsjobb:', (e as Error).message);
   } finally {

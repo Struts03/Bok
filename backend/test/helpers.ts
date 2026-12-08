@@ -10,6 +10,8 @@ import {
   LedgerRejected,
   LedgerUncertain,
   type CustomerInvoice,
+  type LedgerAccount,
+  type LedgerYear,
   type FileToAttach,
   type LedgerPort,
   type LedgerRef,
@@ -186,6 +188,24 @@ export class FakeLedger implements LedgerPort {
   voucherHist: HistoryVoucher[] = [];
   async voucherHistory(fromDate: string, onProgress?: (n: number) => void) {
     const out = this.voucherHist.filter((h) => h.date >= fromDate);
+    onProgress?.(out.length);
+    return out;
+  }
+
+  /** Hela huvudboken: räkenskapsår, kontoplan med ingående balanser och verifikationer. */
+  years: LedgerYear[] = [];
+  accountPlan: Record<string, LedgerAccount[]> = {};
+  yearVoucherList: HistoryVoucher[] = [];
+  yearVoucherCalls = 0;
+  async financialYears() {
+    return this.years;
+  }
+  async accounts(yearId: string) {
+    return this.accountPlan[yearId] ?? [];
+  }
+  async yearVouchers(year: LedgerYear, known: Set<string>, onProgress?: (n: number) => void) {
+    this.yearVoucherCalls++;
+    const out = this.yearVoucherList.filter((v) => v.date >= year.from && v.date <= year.to && !known.has(v.externalId));
     onProgress?.(out.length);
     return out;
   }

@@ -262,3 +262,21 @@ table.weeks td:nth-child(3){width:40%}
 .ye{display:grid;grid-template-columns:1.1fr 1fr;gap:16px;align-items:start}@media(max-width:900px){.ye{grid-template-columns:1fr}}
 tr.tot td{font-weight:600;border-top:1px solid var(--ln)}
 .vlines{table-layout:fixed}.vlines td.num{width:130px}
+
+/* Årsredovisningen: ett dokument som går att skriva ut. */
+.ar{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:20px;align-items:start}@media(max-width:1100px){.ar{grid-template-columns:1fr}}
+.doc{background:#fff;border:1px solid var(--ln);border-radius:12px;font-size:13.5px;line-height:1.55}
+.doc .arpg{padding:44px 52px;border-bottom:1px solid var(--ln)}.doc .arpg:last-child{border-bottom:0}
+.doc h1{font-size:30px;margin:60px 0 10px}.doc .big{font-size:20px;font-weight:600}.doc h2{font-size:19px;margin:0 0 14px}.doc h3{font-size:14px;margin:20px 0 6px}
+.doc p{margin:0 0 8px}.doc .cover{min-height:320px}
+.dt{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}.dt td,.dt th{padding:5px 6px;border-bottom:1px solid #f0eeea;text-align:left;font-weight:400}
+.dt th{font-size:12px;color:var(--mut)}.dt .num{text-align:right}.dt tr.tot td{font-weight:600;border-top:1px solid var(--ink)}.dt td.grp2{font-weight:600;padding-top:12px}
+.miss{background:var(--ambb);color:var(--amb);padding:0 4px;border-radius:4px}
+.signs{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:28px;margin-top:40px}.signs .line{border-top:1px solid var(--ink);margin-bottom:4px}
+@media print{
+  @page{size:A4;margin:18mm}
+  body,html,#root,.app,main{height:auto!important;overflow:visible!important;background:#fff!important}
+  .app{display:block!important}.side,.noprint,.toast{display:none!important}main{padding:0!important}
+  .ar{display:block}.doc{border:0;border-radius:0;font-size:11pt}.doc .arpg{padding:0;border:0;page-break-after:always}.doc .arpg:last-child{page-break-after:auto}
+  .miss{background:none;color:inherit}
+}

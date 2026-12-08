@@ -27,9 +27,9 @@ const DEFAULT_INPUTS: YearEndInputs = { accruals: [], lossCarryForwardOre: 0, go
 /** Hur färsk kopian måste vara för att bokslutet ska få bokföras. */
 const FRESH_MINUTES = 120;
 
-interface YearRow { year_id: string; from: string; to: string }
+export interface YearRow { year_id: string; from: string; to: string }
 
-async function loadYear(tx: Tx, y: YearRow) {
+export async function loadYear(tx: Tx, y: YearRow) {
   const accounts = (await tx.query('SELECT number, name, ib_ore FROM ledger_accounts WHERE year_id = $1', [y.year_id])).rows
     .map((a): AccountInfo => ({ number: a.number, name: a.name, ibOre: a.ib_ore == null ? null : Number(a.ib_ore) }));
   const rows = (await tx.query(
@@ -39,7 +39,7 @@ async function loadYear(tx: Tx, y: YearRow) {
   return { accounts, rows };
 }
 
-async function state(tx: Tx, clientId: string, yearId: string | undefined, today: string) {
+export async function yearEndState(tx: Tx, clientId: string, yearId: string | undefined, today: string) {
   const years = (await tx.query(
     `SELECT y.year_id, to_char(y.from_date,'YYYY-MM-DD') AS from, to_char(y.to_date,'YYYY-MM-DD') AS to,
        EXISTS (SELECT 1 FROM ledger_rows r JOIN ledger_vouchers v ON v.id = r.voucher_id WHERE v.year_id = y.year_id AND r.account IN (8910, 8999)) AS closed
@@ -56,11 +56,11 @@ async function state(tx: Tx, clientId: string, yearId: string | undefined, today
   const data = await loadYear(tx, pick);
   const inputs: YearEndInputs = draft ? { ...DEFAULT_INPUTS, ...draft.inputs } : DEFAULT_INPUTS;
   const input: YearEndInput = { year: { from: pick.from, to: pick.to }, ...data, ...inputs };
-  return { years: years.map(({ year_id, from, to, closed }) => ({ id: year_id, from, to, closed })), year: pick, inputs, draft, posting, synced, series, result: yearEnd(input) };
+  return { years: years.map(({ year_id, from, to, closed }) => ({ id: year_id, from, to, closed })), year: pick, inputs, draft, posting, synced, series, data, result: yearEnd(input) };
 }
 
 export async function yearEndStatus(db: Db, clientId: string, yearId?: string, today = new Date().toISOString().slice(0, 10)) {
-  const s = await withClients(db, [clientId], (tx) => state(tx, clientId, yearId, today));
+  const s = await withClients(db, [clientId], (tx) => yearEndState(tx, clientId, yearId, today));
   if (!s) return { years: [], year: null };
   const phase = s.posting?.status === 'done' || s.result.done ? 'done' : s.year.to < today ? 'ready' : 'preview';
   return {
@@ -97,7 +97,7 @@ const refText = (r: LedgerRef) => (r.kind === 'voucher' ? `${r.series}${r.number
 export async function postYearEnd(db: Db, ledger: LedgerPort, actor: string, clientId: string, yearId: string, now = new Date()) {
   const today = now.toISOString().slice(0, 10);
   const { posting, series, to } = await withClients(db, [clientId], async (tx) => {
-    const s = await state(tx, clientId, yearId, today);
+    const s = await yearEndState(tx, clientId, yearId, today);
     if (!s) throw new NotAllowedError('Hämta bokföringen först');
     if (s.year.to >= today) throw new NotAllowedError(`Räkenskapsåret slutar ${s.year.to}. Bokslutet kan bokföras först efter det.`);
     const existing = (await tx.query('SELECT id, vouchers, refs, status, started_at FROM year_end_postings WHERE year_id = $1 FOR UPDATE', [yearId])).rows[0];

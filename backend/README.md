@@ -23,7 +23,7 @@ npm start              # API på :3000, tolkning och utkorg var 2:a sekund
 ```
 
 ```bash
-npm test               # 193 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik, moms, avstämning, bokslut och API
+npm test               # 197 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik, moms, avstämning, bokslut, årsredovisning och API
 ```
 
 Testerna behöver databasen `bokforing_test` och rollerna `app_owner` (ägare) och `app_user` (appen). Se `test/helpers.ts`.
@@ -137,7 +137,7 @@ Fortnox API har inga bankrader (bankkopplingens transaktioner). Bok ser dem för
 
 ## Avstämning
 
-Bok håller en egen kopia av huvudboken i Fortnox: räkenskapsåren, kontoplanen med ingående balanser och alla verifikationer för innevarande och föregående räkenskapsår. Första hämtningen startas med **Hämta bokföringen** under **Avstämning** och tar några minuter, eftersom varje verifikation läses för sig. Sedan hämtas bara nya verifikationer, av sig själv var tolfte timme. Fortnox läses, inget skrivs.
+Bok håller en egen kopia av huvudboken i Fortnox: räkenskapsåren, kontoplanen med ingående balanser och alla verifikationer för innevarande och två föregående räkenskapsår. Första hämtningen startas med **Hämta bokföringen** under **Avstämning** och tar några minuter, eftersom varje verifikation läses för sig. Sedan hämtas bara nya verifikationer, av sig själv var tolfte timme. Fortnox läses, inget skrivs.
 
 På kopian gör Bok det en redovisningskonsult gör varje månad:
 
@@ -162,7 +162,15 @@ Under **Bokslut** räknar Bok fram bokslutet för ett aktiebolag enligt K2 på k
 
 **Bokför bokslutet i Fortnox** skapar verifikationerna, daterade sista dagen i räkenskapsåret, i samma serie som kvittona. Det går först när året är slut, kopian är hämtad de senaste två timmarna och perioden inte är låst. Förslaget fryses när bokföringen startar. Stoppas den halvvägs skickar ett nytt försök samma verifikationer, och det som redan skapats hittas via vårt id. Ett år där 8910 eller 8999 redan är bokförda räknas som avslutat.
 
-Skatten räknas förenklat. Bok varnar för det som kräver mer, t.ex. resultat från värdepapper och höga räntekostnader. Årsredovisning och INK2 kommer härnäst.
+Skatten räknas förenklat. Bok varnar för det som kräver mer, t.ex. resultat från värdepapper och höga räntekostnader.
+
+## Årsredovisning och INK2
+
+Under **Årsredovisning** gör Bok årsredovisningen enligt K2 (BFNAR 2016:10) för ett avslutat år: förvaltningsberättelse med flerårsöversikt, förändringar i eget kapital och resultatdisposition, kostnadsslagsindelad resultaträkning, balansräkning med jämförelseår, noter (redovisningsprinciper, medelantal anställda, maskiner och inventarier) och underskrifter. Raderna följer årsredovisningslagens uppställning med BAS-kontona. Är bokslutet inte bokfört än räknas det föreslagna bokslutet med, och dokumentet märks som utkast.
+
+Det som inte finns i bokföringen fylls i under **Fyll i uppgifter**: verksamheten, säte, väsentliga händelser, medelantal anställda, utdelning och styrelsen. Bok kontrollerar att utdelningen ryms i det fria egna kapitalet och att balansräkningen går jämnt ut. **Skriv ut eller spara som PDF** ger ett A4-dokument med en del per sida, att skriva under och skicka till Bolagsverket. Digital inlämning till Bolagsverket finns inte än.
+
+Bredvid visas underlaget till inkomstdeklarationen: INK2 sidan 1 (överskott eller underskott), INK2S med skattemässiga justeringar och INK2R summerat per SRU-kod i Fortnox kontoplan. Konton utan SRU-kod listas. Punktnumren i INK2S ska kontrolleras mot årets blankett. Bok skapar ingen SRU-fil än.
 
 ## Lär av Fortnox
 

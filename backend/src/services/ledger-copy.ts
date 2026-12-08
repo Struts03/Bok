@@ -9,8 +9,8 @@ import type { LedgerPort } from '../ledger/port.js';
 import { ConflictError, NotAllowedError } from './invoices.js';
 import { receivables } from './receivables.js';
 
-/** Så många räkenskapsår bakåt som hålls i kopian: innevarande och föregående. */
-const YEARS = 2;
+/** Så många räkenskapsår bakåt som hålls i kopian: innevarande och två föregående, så att bokslut och årsredovisning har jämförelseår. */
+const YEARS = 3;
 
 export async function startLedgerSync(db: Db, ledger: LedgerPort, actor: string, clientId: string) {
   if (!ledger.financialYears || !ledger.accounts || !ledger.yearVouchers) throw new NotAllowedError('Huvudboken kan inte läsas i sin helhet');

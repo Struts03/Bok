@@ -144,6 +144,7 @@ async function route() {
     else if ((r = m(/^#\/k\/([\w-]+)\/kundfakturor$/))) await viewReceivables(r[1]);
     else if ((r = m(/^#\/k\/([\w-]+)\/avstamning$/))) await viewClosing(r[1]);
     else if ((r = m(/^#\/k\/([\w-]+)\/bokslut(?:\/(\d{4}))?$/))) await viewYearEnd(r[1], r[2]);
+    else if ((r = m(/^#\/k\/([\w-]+)\/arsredovisning(?:\/(\d{4}))?$/))) await viewAnnual(r[1], r[2]);
     else await viewQueue();
   } catch (e) {
     if (e.message === 'Inte inloggad') return;
@@ -168,7 +169,7 @@ function shell(content, active = location.hash) {
       <div class="grp">Klienter</div>
       ${S.clients.map((c) => h`
         ${nl(`#/k/${c.id}/underlag`, c.name, c.open_invoices + c.open_documents ? h`<b>${c.open_invoices + c.open_documents}</b>` : '')}
-        ${active.startsWith(`#/k/${c.id}`) ? h`${nl(`#/k/${c.id}/bank`, h`<span class="mut" style="padding-left:10px">Bank</span>`, c.open_bank ? h`<b>${c.open_bank}</b>` : '')}${nl(`#/k/${c.id}/kundfakturor`, h`<span class="mut" style="padding-left:10px">Kundfakturor</span>`)}${nl(`#/k/${c.id}/moms`, h`<span class="mut" style="padding-left:10px">Moms</span>`)}${nl(`#/k/${c.id}/avstamning`, h`<span class="mut" style="padding-left:10px">Avstämning</span>`)}${nl(`#/k/${c.id}/bokslut`, h`<span class="mut" style="padding-left:10px">Bokslut</span>`)}${nl(`#/k/${c.id}/utfall`, h`<span class="mut" style="padding-left:10px">Utfall</span>`)}${nl(`#/k/${c.id}/leverantorer`, h`<span class="mut" style="padding-left:10px">Leverantörer och regler</span>`)}${nl(`#/k/${c.id}/kunder`, h`<span class="mut" style="padding-left:10px">Kundens användare</span>`)}${nl(`#/k/${c.id}/installningar`, h`<span class="mut" style="padding-left:10px">Inställningar</span>`)}` : ''}`)}
+        ${active.startsWith(`#/k/${c.id}`) ? h`${nl(`#/k/${c.id}/bank`, h`<span class="mut" style="padding-left:10px">Bank</span>`, c.open_bank ? h`<b>${c.open_bank}</b>` : '')}${nl(`#/k/${c.id}/kundfakturor`, h`<span class="mut" style="padding-left:10px">Kundfakturor</span>`)}${nl(`#/k/${c.id}/moms`, h`<span class="mut" style="padding-left:10px">Moms</span>`)}${nl(`#/k/${c.id}/avstamning`, h`<span class="mut" style="padding-left:10px">Avstämning</span>`)}${nl(`#/k/${c.id}/bokslut`, h`<span class="mut" style="padding-left:10px">Bokslut</span>`)}${nl(`#/k/${c.id}/arsredovisning`, h`<span class="mut" style="padding-left:10px">Årsredovisning</span>`)}${nl(`#/k/${c.id}/utfall`, h`<span class="mut" style="padding-left:10px">Utfall</span>`)}${nl(`#/k/${c.id}/leverantorer`, h`<span class="mut" style="padding-left:10px">Leverantörer och regler</span>`)}${nl(`#/k/${c.id}/kunder`, h`<span class="mut" style="padding-left:10px">Kundens användare</span>`)}${nl(`#/k/${c.id}/installningar`, h`<span class="mut" style="padding-left:10px">Inställningar</span>`)}` : ''}`)}
       <div class="who"><span class="who-name">${S.me.name}<br></span><button class="back" data-act="logout">Logga ut</button></div>
     </nav>
     <main id="main" tabindex="-1">${content}</main></div>`);
@@ -1185,10 +1186,129 @@ async function viewYearEnd(clientId, yearId) {
   };
 }
 
+/* ---------- Årsredovisning ---------- */
+const tkr = (ore) => (ore == null ? '' : wholeKr(ore));
+async function viewAnnual(clientId, yearId) {
+  const c = client(clientId);
+  if (!c) throw new Error('Klienten finns inte eller du saknar behörighet');
+  const r = await api('GET', `/clients/${clientId}/annual-report${yearId ? `?year=${yearId}` : ''}`);
+  const here = `#/k/${clientId}/arsredovisning${yearId ? `/${yearId}` : ''}`;
+  if (!r.year) {
+    shell(h`<div class="fadein"><div class="top"><div><h1>Årsredovisning</h1><div class="sub">${c.name}</div></div></div>
+      <div class="card stack3"><b>Bok behöver bokföringen först</b><span class="small mut">Årsredovisningen görs på Boks kopia av bokföringen i Fortnox. Hämta den under Avstämning.</span>
+      <div><a class="btn pri" href="#/k/${clientId}/avstamning">Till avstämningen</a></div></div></div>`, here);
+    return;
+  }
+  const y = r.year;
+  const i = r.inputs;
+  const yl = (d) => d.slice(0, 4);
+  const rrPrev = r.incomeStatement.some((x) => x.prev != null);
+  const brPrev = r.balanceSheet.totalAssets.prev != null;
+  const th = (t) => h`<th class="num" style="width:120px">${t}</th>`;
+  const rrCols = h`<th class="num" style="width:44px">Not</th>${th(h`${y.from} –<br>${y.to}`)}${rrPrev ? th(h`${r.prevYear.from} –<br>${r.prevYear.to}`) : ''}`;
+  const brCols = h`<th class="num" style="width:44px">Not</th>${th(y.to)}${brPrev ? th(r.prevYear?.hasRows ? r.prevYear.to : y.from) : ''}`;
+  const row = (x, note = '', withPrev = brPrev) => h`<tr${x.total ? new Raw(' class="tot"') : ''}><td>${x.label}</td><td class="num mut">${note}</td><td class="num">${tkr(x.cur)}</td>${withPrev ? h`<td class="num">${tkr(x.prev)}</td>` : ''}</tr>`;
+  const sumRow = (label, t) => row({ label, cur: t.cur, prev: t.prev, total: true });
+  const brSide = (groups, noteFor = () => '') => groups.map((g) => h`<tr><td colspan="4" class="grp2">${g.group}</td></tr>${g.lines.map((l) => row(l, noteFor(l.label)))}`);
+  const eq = r.balanceSheet.equity;
+  const eqPrev = r.balanceSheet.equityPrev;
+  const d = r.disposition;
+  const ov = r.overview;
+  const assetNote = r.assetsNote ? 3 : null;
+  const doc = h`<article class="doc">
+    <section class="arpg cover"><div class="small mut">${r.draft ? 'UTKAST' : ''}</div>
+      <h1>Årsredovisning</h1><div class="big">${r.company.name}</div><div>Org.nr ${r.company.orgnr}</div>
+      <p>Styrelsen avger härmed årsredovisning för räkenskapsåret ${y.from} – ${y.to}.</p>
+      <p class="small mut">Årsredovisningen är upprättad i svenska kronor, hela kronor.</p></section>
+    <section class="arpg"><h2>Förvaltningsberättelse</h2>
+      <h3>Verksamheten</h3><p>${i.description || h`<span class="miss">Beskriv verksamheten.</span>`}</p>
+      <p>Bolaget har sitt säte i ${i.seat || h`<span class="miss">kommun</span>`}.</p>
+      <h3>Väsentliga händelser under räkenskapsåret</h3><p>${i.events || 'Inga väsentliga händelser har inträffat under räkenskapsåret.'}</p>
+      <h3>Flerårsöversikt</h3>
+      <table class="dt"><thead><tr><th></th>${ov.map((o) => h`<th class="num">${o.year}</th>`)}</tr></thead><tbody>
+        <tr><td>Nettoomsättning</td>${ov.map((o) => h`<td class="num">${tkr(o.revenueOre)}</td>`)}</tr>
+        <tr><td>Resultat efter finansiella poster</td>${ov.map((o) => h`<td class="num">${tkr(o.afterFinOre)}</td>`)}</tr>
+        <tr><td>Soliditet (%)</td>${ov.map((o) => h`<td class="num">${o.solidityPct == null ? '–' : String(o.solidityPct).replace('.', ',')}</td>`)}</tr></tbody></table>
+      <div class="small mut">Soliditet: justerat eget kapital (eget kapital och 79,4 % av obeskattade reserver) i procent av balansomslutningen.</div>
+      <h3>Förändringar i eget kapital</h3>
+      <table class="dt"><thead><tr><th></th><th class="num">Aktiekapital</th><th class="num">Balanserat resultat</th><th class="num">Årets resultat</th><th class="num">Totalt</th></tr></thead><tbody>
+        ${eqPrev ? h`<tr><td>Belopp vid årets ingång</td><td class="num">${tkr(eqPrev.bound)}</td><td class="num">${tkr(eqPrev.retained)}</td><td class="num">${tkr(eqPrev.result)}</td><td class="num">${tkr(eqPrev.bound + eqPrev.retained + eqPrev.result)}</td></tr>
+          <tr><td>Utdelning och omföringar</td><td class="num">${tkr(eq.bound - eqPrev.bound)}</td><td class="num">${tkr(eq.retained - eqPrev.retained)}</td><td class="num">${tkr(-eqPrev.result)}</td><td class="num">${tkr(eq.bound - eqPrev.bound + eq.retained - eqPrev.retained - eqPrev.result)}</td></tr>` : ''}
+        <tr><td>Årets resultat</td><td></td><td></td><td class="num">${tkr(eq.result)}</td><td class="num">${tkr(eq.result)}</td></tr>
+        <tr class="tot"><td>Belopp vid årets utgång</td><td class="num">${tkr(eq.bound)}</td><td class="num">${tkr(eq.retained)}</td><td class="num">${tkr(eq.result)}</td><td class="num">${tkr(eq.bound + eq.retained + eq.result)}</td></tr></tbody></table>
+      <h3>Resultatdisposition</h3>
+      <p>Styrelsen föreslår att till förfogande stående vinstmedel, ${tkr(d.availableOre)} kr, disponeras enligt följande:</p>
+      <table class="dt" style="max-width:420px"><tbody>${d.dividendOre ? h`<tr><td>Utdelas till aktieägarna</td><td class="num">${tkr(d.dividendOre)}</td></tr>` : ''}<tr><td>Balanseras i ny räkning</td><td class="num">${tkr(d.carriedOre)}</td></tr>
+        <tr class="tot"><td>Summa</td><td class="num">${tkr(d.availableOre)}</td></tr></tbody></table>
+      ${d.dividendOre ? h`<p>Styrelsen anser att den föreslagna utdelningen är försvarlig med hänsyn till de krav som verksamhetens art, omfattning och risker ställer på storleken av bolagets egna kapital, och till bolagets konsolideringsbehov, likviditet och ställning i övrigt.</p>` : ''}</section>
+    <section class="arpg"><h2>Resultaträkning</h2>
+      <table class="dt"><thead><tr><th></th>${rrCols}</tr></thead><tbody>${r.incomeStatement.map((x) => row(x, '', rrPrev))}</tbody></table></section>
+    <section class="arpg"><h2>Balansräkning</h2>
+      <table class="dt"><thead><tr><th>Tillgångar</th>${brCols}</tr></thead><tbody>${brSide(r.balanceSheet.assets, (l) => (l === 'Maskiner och inventarier' && assetNote ? String(assetNote) : ''))}${sumRow('Summa tillgångar', r.balanceSheet.totalAssets)}</tbody></table>
+      <table class="dt" style="margin-top:18px"><thead><tr><th>Eget kapital och skulder</th>${brCols}</tr></thead><tbody>${brSide(r.balanceSheet.liabilities)}${sumRow('Summa eget kapital och skulder', r.balanceSheet.totalLiabilities)}</tbody></table></section>
+    <section class="arpg"><h2>Noter</h2>
+      <h3>Not 1 Redovisnings- och värderingsprinciper</h3>
+      <p>Årsredovisningen är upprättad i enlighet med årsredovisningslagen och Bokföringsnämndens allmänna råd (BFNAR 2016:10) om årsredovisning i mindre företag.</p>
+      ${r.assetsNote ? h`<p>Materiella anläggningstillgångar redovisas till anskaffningsvärde minskat med avskrivningar. Avskrivningar görs linjärt över den förväntade nyttjandeperioden, fem år för inventarier och datorer.</p>` : ''}
+      <h3>Not 2 Medelantal anställda</h3><p>Medelantalet anställda under räkenskapsåret: ${i.employees ?? h`<span class="miss">ange</span>`}.</p>
+      ${r.assetsNote ? h`<h3>Not 3 Maskiner och inventarier</h3><table class="dt" style="max-width:520px"><tbody>
+        <tr><td>Ingående anskaffningsvärden</td><td class="num">${tkr(r.assetsNote.costIb)}</td></tr>
+        <tr><td>Inköp</td><td class="num">${tkr(r.assetsNote.bought)}</td></tr>
+        ${r.assetsNote.sold ? h`<tr><td>Försäljningar och utrangeringar</td><td class="num">${tkr(-r.assetsNote.sold)}</td></tr>` : ''}
+        <tr class="tot"><td>Utgående anskaffningsvärden</td><td class="num">${tkr(r.assetsNote.costUb)}</td></tr>
+        <tr><td>Ingående avskrivningar</td><td class="num">${tkr(-r.assetsNote.accIb)}</td></tr>
+        <tr><td>Årets avskrivningar</td><td class="num">${tkr(-r.assetsNote.depreciation)}</td></tr>
+        <tr class="tot"><td>Utgående avskrivningar</td><td class="num">${tkr(-r.assetsNote.accUb)}</td></tr>
+        <tr class="tot"><td>Redovisat värde</td><td class="num">${tkr(r.assetsNote.bookValue)}</td></tr></tbody></table>` : ''}
+      <h3 style="margin-top:36px">Underskrifter</h3>
+      <p>${i.signPlace || '__________'} den ____________</p>
+      <div class="signs">${(i.signers.length ? i.signers : [{ name: '', role: 'Styrelseledamot' }]).map((sg) => h`<div><div class="line"></div><div>${sg.name || h`<span class="miss">namn</span>`}</div><div class="small mut">${sg.role}</div></div>`)}</div></section>
+  </article>`;
+  const ink = r.ink2;
+  shell(h`<div class="fadein">
+    <div class="top noprint"><div><h1>Årsredovisning ${yl(y.to)}</h1><div class="sub">${c.name} · K2${r.draft ? ' · utkast' : ''}${r.updatedBy ? ` · ändrad av ${r.updatedBy} ${when(r.updatedAt)}` : ''}</div></div>
+      <div class="tools"><button class="btn" data-act="edit">Fyll i uppgifter</button><button class="btn pri" data-act="print">Skriv ut eller spara som PDF</button></div></div>
+    <div class="noprint" style="display:flex;gap:6px;flex-wrap:wrap;margin:14px 0">${r.years.map((x) => h`<a style="text-decoration:none" class="btn ${x.id === y.id ? 'pri' : 'ghost'} sm" href="#/k/${clientId}/arsredovisning/${x.id}">${yl(x.to)}</a>`)}</div>
+    <div class="ar">
+      <div>${doc}</div>
+      <aside class="stack3 noprint">
+        ${r.warnings.length ? h`<div class="card stack3"><b>${plural(r.warnings.length, 'sak kvar', 'saker kvar')}</b><ul class="chk">${r.warnings.map((w) => h`<li><span class="ic warn">!</span><span class="small">${w}</span></li>`)}</ul></div>` : h`<div class="card"><b>Klar att skriva under</b><div class="small mut">Skriv ut, låt styrelsen skriva under och skicka till Bolagsverket efter årsstämman, senast sju månader efter räkenskapsårets slut.</div></div>`}
+        <div class="card"><b>Inkomstdeklaration 2</b><div class="small mut" style="margin-bottom:8px">Underlag att föra in i Skatteverkets e-tjänst. Kontrollera punktnumren mot årets blankett.</div>
+          <div class="kpi" style="margin-bottom:8px"><div class="n" style="font-size:22px">${wholeKr(ink.page1.ore)} <small>kr</small></div><div class="l">${ink.page1.point} ${ink.page1.label}</div></div>
+          <table class="small"><thead><tr><th colspan="2">INK2S, skattemässiga justeringar</th></tr></thead><tbody>${ink.s.map((f) => h`<tr><td><span class="mut">${f.point}</span> ${f.label}</td><td class="num nw">${wholeKr(f.ore)}</td></tr>`)}</tbody></table>
+          <details style="margin-top:10px"><summary class="small"><b style="font-weight:500">INK2R, räkenskapsschema (${plural(ink.r.length, 'fält', 'fält')})</b></summary>
+            ${ink.r.length ? h`<table class="small" style="margin-top:6px"><tbody>${ink.r.map((f) => h`<tr><td>${f.sru}<div class="mut">${f.accounts.join(', ')}</div></td><td class="num nw">${wholeKr(f.ore)}</td></tr>`)}</tbody></table>` : h`<div class="small mut">Kontoplanen i Fortnox saknar SRU-koder.</div>`}
+            <div class="small mut" style="margin-top:6px">Summerat per SRU-kod i Fortnox kontoplan, utan tecken.</div></details></div>
+      </aside>
+    </div>
+  </div>`, here);
+
+  const pr = $('[data-act=print]');
+  if (pr) pr.onclick = () => window.print();
+  $('[data-act=edit]').onclick = async () => {
+    const v = await ask({ title: 'Uppgifter till årsredovisningen', ok: 'Spara', fields: [
+      { name: 'description', label: 'Verksamheten', value: i.description, textarea: true },
+      { name: 'seat', label: 'Styrelsens säte (kommun)', value: i.seat },
+      { name: 'events', label: 'Väsentliga händelser under året (tomt: inga)', value: i.events, textarea: true },
+      { name: 'employees', label: 'Medelantal anställda', value: i.employees == null ? '' : String(i.employees), inputmode: 'numeric' },
+      { name: 'dividend', label: `Föreslagen utdelning (kr), högst ${wholeKr(d.availableOre)}`, value: i.dividendOre ? String(i.dividendOre / 100) : '0', inputmode: 'decimal' },
+      { name: 'signers', label: 'Styrelsen, en per rad: namn, roll', value: i.signers.map((x) => `${x.name}, ${x.role}`).join('\n'), textarea: true },
+      { name: 'signPlace', label: 'Ort för underskrift', value: i.signPlace },
+    ] });
+    if (!v) return;
+    const signers = v.signers.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => { const [name, ...role] = l.split(','); return { name: name.trim(), role: role.join(',').trim() || 'Styrelseledamot' }; });
+    try {
+      await api('PUT', `/clients/${clientId}/annual-report/${y.id}`, { description: v.description, seat: v.seat, events: v.events, signers, signPlace: v.signPlace,
+        employees: v.employees.trim() === '' ? null : Number(v.employees), dividendOre: parseKr(v.dividend) || 0 });
+    } catch (e) { return fail(e); }
+    await viewAnnual(clientId, y.id);
+  };
+}
+
 /* ---------- Moms ---------- */
 const longDate = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString('sv-SE', { day: 'numeric', month: 'long', year: 'numeric' });
 const BOXES = { '05': 'Momspliktig försäljning', 10: 'Utgående moms 25 %', 11: 'Utgående moms 12 %', 12: 'Utgående moms 6 %', 20: 'Inköp av varor från annat EU-land', 21: 'Inköp av tjänster från annat EU-land', 22: 'Inköp av tjänster från land utanför EU', 23: 'Inköp av varor i Sverige, omvänd skattskyldighet', 24: 'Övriga inköp av tjänster, omvänd skattskyldighet', 30: 'Utgående moms 25 % på inköp i ruta 20–24', 31: 'Utgående moms 12 % på inköp i ruta 20–24', 32: 'Utgående moms 6 % på inköp i ruta 20–24', 35: 'Försäljning av varor till annat EU-land', 36: 'Försäljning av varor utanför EU', 39: 'Försäljning av tjänster till annat EU-land', 40: 'Övrig försäljning av tjänster utomlands', 42: 'Övrig försäljning, momsfri', 48: 'Ingående moms att dra av', 50: 'Beskattningsunderlag vid import', 60: 'Utgående moms 25 % vid import', 61: 'Utgående moms 12 % vid import', 62: 'Utgående moms 6 % vid import' };
-const wholeKr = (ore) => krShort.format(Math.trunc(ore / 100));
+const wholeKr = (ore) => krShort.format(Math.trunc(ore / 100) || 0);
 
 async function viewVat(clientId, start) {
   const c = client(clientId);

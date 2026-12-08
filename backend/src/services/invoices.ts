@@ -281,8 +281,8 @@ export async function approve(db: Db, user: { id: string; name: string }, client
     if (cost && (opts.account || (receipt && opts.paidWith))) {
       lines = linesFor({ kind: inv.kind, netOre: Number(inv.net_ore), vatOre: Number(inv.vat_ore), totalOre: Number(inv.total_ore) }, cost, paymentAccount(client, inv.paid_with));
     }
-    if (opts.account && opts.account !== p.lines[0]?.account) {
-      // Signal till regelgranskningen. Regeln själv ändras inte.
+    if (opts.account && p.lines[0]?.account && opts.account !== p.lines[0].account) {
+      // Signal till regelgranskningen. Regeln själv ändras inte. Utan förslag finns inget att ändra.
       await audit(tx, { clientId, actor: user.name, entity: 'rule_signal', entityId: inv.supplier_id ?? inv.supplier_orgnr, action: 'account_overridden', data: { proposalId, from: p.lines[0]?.account ?? null, to: opts.account } });
     }
     if (lines.length === 0) throw new NotAllowedError(`Konto saknas. Ange ett konto för ${receipt ? 'kvittot' : 'fakturan'}.`);

@@ -225,3 +225,17 @@ a.krow:hover .kt{text-decoration:underline}
 .addr{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;background:#F3F1ED;border:1px solid #ECEAE6;border-radius:6px;padding:3px 8px;color:#141414;word-break:break-all}
 .btn.sm{padding:4px 10px;font-size:12px}
 table.mails td{vertical-align:top}
+
+/* Utfall */
+.advice{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+.advice li{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:start}
+.advice li .st{margin-top:1px}
+.wbar{display:flex;height:10px;border-radius:5px;overflow:hidden;background:#F3F1ED;min-width:6px}
+.wbar i,.legend i{display:block}
+.wbar .a,.legend .a{background:#2F7D4F}.wbar .x,.legend .x{background:#C2412D}.wbar .u,.legend .u{background:#9CC5A9}
+.wbar .c,.legend .c{background:#D9A441}.wbar .o,.legend .o{background:#D8D4CD}
+.legend{display:flex;flex-wrap:wrap;gap:14px;padding:10px 8px 6px}
+.legend span{display:inline-flex;align-items:center;gap:6px}.legend i{width:10px;height:10px;border-radius:3px}
+table.weeks td:nth-child(3){width:40%}
+.red{color:#C2412D}
+@media (max-width:720px){.advice li{grid-template-columns:1fr}}

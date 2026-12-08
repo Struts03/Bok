@@ -100,6 +100,75 @@ const ledger = new MemoryLedger();
 const llm = process.env.LLM_PROVIDER === 'anthropic' ? new AnthropicExtractor({ model: process.env.LLM_MODEL || undefined }) : undefined;
 const ocr = (await TesseractOcr.available()) ? new TesseractOcr() : undefined;
 const worker = new ExtractionWorker(db, store, () => ledger, { llm, ocr });
+// Sex veckors historik i skuggläge, så att sidan Utfall har något att visa. Hörnets granskas i tre
+// veckor och får sedan en automatisk regel. Kontorsgigantens regel föreslår bara men har stämt varje
+// gång. Norrby saknar regel och konteras för hand.
+const hornets = await createSupplier(db, ERIK, ALFA, { orgnr: '556720-4416', name: 'Hörnets Järn & Färg AB' });
+const kontor = await createSupplier(db, ERIK, ALFA, { orgnr: '556900-1109', name: 'Kontorsgiganten Sverige AB' });
+await createSupplier(db, ERIK, ALFA, { orgnr: '556812-3458', name: 'Norrby Bygg & Trä AB' });
+const hornetsRule = await proposeRuleVersion(db, ERIK, ALFA, hornets, { account: 5410, vatRate: 25, limitOre: 500_000, mode: 'suggest' });
+await proposeRuleVersion(db, ERIK, ALFA, kontor, { account: 5460, vatRate: 25, limitOre: 300_000, mode: 'suggest' });
+const SELLERS = {
+  hornets: { seller: 'Hörnets Järn & Färg AB', sellerOrgnr: '556720-4416', rows: [['Skruv 5x50, 200 st', 16900], ['Målartejp 3 st', 13500], ['Spackel 1 l', 11900], ['Pensel 50 mm', 8900], ['Silikon vit', 20000]] },
+  kontor: { seller: 'Kontorsgiganten Sverige AB', sellerOrgnr: '556900-1109', rows: [['Kopieringspapper A4, 5 pkt', 31500], ['Pärmar A4 10 st', 40900], ['Bläckpatron svart', 44900], ['Post-it 12 block', 15900]] },
+  norrby: { seller: 'Norrby Bygg & Trä AB', sellerOrgnr: '556812-3458', rows: [['Reglar 45x95, 6 st', 35400], ['Träskruv 5x80', 12500], ['OSB-skiva 12 mm', 28900], ['Vinkeljärn 10 st', 9900]] },
+} as const;
+const kr2 = (ore: number) => `${String(Math.floor(ore / 100)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')},${String(ore % 100).padStart(2, '0')}`;
+let histNo = 41000;
+// Historiken tolkas som om LLM-steget varit på och överens med textlagret. Utan det går inget
+// automatiskt i demon, eftersom två metoder krävs.
+const histWorker = new ExtractionWorker(db, store, () => ledger, { requireTwoMethods: false });
+const history: Array<{ invoiceId: string; at: Date }> = [];
+async function past(who: keyof typeof SELLERS, weeksAgo: number, dayInWeek: number, pick: number[], account?: number) {
+  const s = SELLERS[who];
+  const rows = pick.map((i) => s.rows[i % s.rows.length]!);
+  const total = rows.reduce((n, r) => n + r[1], 0);
+  const net = Math.round(total / 1.25);
+  const at = new Date(Date.UTC(2026, 11, 7 - 7 * weeksAgo + dayInWeek, 9 + (histNo % 7), 12));
+  const date = new Date(at.getTime() - 86_400_000).toISOString().slice(0, 10);
+  const bytes = await receiptPdf({ seller: s.seller, sellerOrgnr: s.sellerOrgnr, receiptNo: String(histNo++), date, rows: rows.map(([t, o]) => [t, kr2(o)]), total: kr2(total), vat: kr2(total - net), net: kr2(net) });
+  const { documentId } = await registerDocument(db, store, ALFA, { filename: `kvitto_${who}_${histNo}.pdf`, mime: 'application/pdf', channel: weeksAgo % 2 ? 'photo' : 'email', bytes, paidWith: 'company_card' }, ANNA.name);
+  const r = await histWorker.process(documentId, ALFA);
+  if (r.status !== 'invoice') return;
+  const inv = await withClients(db, [ALFA], async (tx) => (await tx.query(
+    'SELECT i.version, i.status, (SELECT id FROM proposals p WHERE p.invoice_id = i.id ORDER BY created_at DESC LIMIT 1) AS proposal FROM invoices i WHERE i.id = $1', [r.invoiceId],
+  )).rows[0]);
+  if (inv.status === 'awaiting_review') await approve(db, SARA, ALFA, inv.proposal, { expectedVersion: inv.version, ...(account ? { account } : {}) });
+  history.push({ invoiceId: r.invoiceId, at });
+}
+for (const w of [6, 5, 4]) {
+  await past('hornets', w, 0, [w, w + 1]);
+  await past('kontor', w, 1, [w]);
+  await past('norrby', w, 2, [w, w + 2], 5410);
+  if (w === 5) await past('hornets', w, 3, [w + 2]);
+}
+// Efter tre veckor utan ändring godkänner Sara Hörnets regel som automatisk.
+await approveRuleVersion(db, SARA, ALFA, hornetsRule.ruleVersionId, 'auto');
+for (const w of [3, 2, 1]) {
+  await past('hornets', w, 0, [w, w + 3]);
+  await past('hornets', w, 3, [w + 1]);
+  await past('kontor', w, 1, [w + 1, w + 2]);
+  await past('norrby', w, 2, [w + 1], 5410);
+}
+{
+  const ow = new OutboxWorker(db, () => ledger, store, { reconcileGraceMs: 0 });
+  for (let i = 0; i < 20 && (await ow.runOnce()) > 0; i++);
+}
+{
+  // Datera tillbaka historiken (som ägaren, inom bolagets radnivåsäkerhet).
+  const o = new pg.Client({ connectionString: OWNER });
+  await o.connect();
+  await o.query("SELECT set_config('app.client_ids', $1, false)", [ALFA]);
+  for (const h of history) {
+    await o.query('UPDATE invoices SET created_at = $2 WHERE id = $1', [h.invoiceId, h.at]);
+    await o.query('UPDATE documents SET received_at = $2 WHERE id = (SELECT document_id FROM invoices WHERE id = $1)', [h.invoiceId, h.at]);
+    await o.query('UPDATE proposals SET created_at = $2 WHERE invoice_id = $1', [h.invoiceId, h.at]);
+    await o.query("UPDATE booking_intents SET created_at = $2::timestamptz + interval '20 minutes', state_changed_at = $2::timestamptz + interval '25 minutes' WHERE invoice_id = $1", [h.invoiceId, h.at]);
+  }
+  await o.end();
+  console.log('   historik:', history.length, 'kvitton över sex veckor');
+}
+
 for (const r of await worker.runOnce(20)) console.log('  ', r.status, 'outcome' in r ? r.outcome ?? '' : 'reason' in r ? r.reason : '');
 
 // Faktura 4711 godkänns och bokförs, så att betalningen i kontoutdraget har något att matcha mot.

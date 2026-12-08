@@ -87,6 +87,8 @@ const DOCTYPE = {
 };
 const EXTRACTION = { pending: ['Tolkas', 'mut'], done: ['Tolkad', 'ok'], needs_human: ['Behöver dig', 'review'], failed: ['Misslyckades', 'block'] };
 const PAID = { company_card: 'Företagskort', own_money: 'Utlägg' };
+const ERRKIND = { account: 'Fel konto', amount: 'Fel belopp', vat: 'Fel moms', date: 'Fel datum', supplier: 'Fel leverantör', not_accounting: 'Inte ett underlag', duplicate: 'Dubblett', other: 'Annat' };
+const CHANNEL = { upload: 'Uppladdat', photo: 'Foto', email: 'E-post', peppol: 'E-faktura' };
 const KIND = { invoice: 'Faktura', credit_note: 'Kreditfaktura', receipt: 'Kvitto' };
 const BSTATUS = {
   unmatched: ['Väntar på kvitto', 'mut'], matched: ['Kopplad till kvitto', 'ok'], planned: ['Bokförs', 'ok'], booked: ['Bokförd', 'ok'],
@@ -130,6 +132,7 @@ async function route() {
     else if ((r = m(/^#\/k\/([\w-]+)\/kunder$/))) await viewCustomers(r[1]);
     else if ((r = m(/^#\/k\/([\w-]+)\/installningar$/))) await viewSettings(r[1]);
     else if ((r = m(/^#\/k\/([\w-]+)\/bank$/))) await viewBank(r[1]);
+    else if ((r = m(/^#\/k\/([\w-]+)\/utfall(?:\/(\d+))?$/))) await viewReport(r[1], Number(r[2] || 30));
     else await viewQueue();
   } catch (e) {
     if (e.message === 'Inte inloggad') return;
@@ -154,7 +157,7 @@ function shell(content, active = location.hash) {
       <div class="grp">Klienter</div>
       ${S.clients.map((c) => h`
         ${nl(`#/k/${c.id}/underlag`, c.name, c.open_invoices + c.open_documents ? h`<b>${c.open_invoices + c.open_documents}</b>` : '')}
-        ${active.startsWith(`#/k/${c.id}`) ? h`${nl(`#/k/${c.id}/bank`, h`<span class="mut" style="padding-left:10px">Bank</span>`, c.open_bank ? h`<b>${c.open_bank}</b>` : '')}${nl(`#/k/${c.id}/leverantorer`, h`<span class="mut" style="padding-left:10px">Leverantörer och regler</span>`)}${nl(`#/k/${c.id}/kunder`, h`<span class="mut" style="padding-left:10px">Kundens användare</span>`)}${nl(`#/k/${c.id}/installningar`, h`<span class="mut" style="padding-left:10px">Inställningar</span>`)}` : ''}`)}
+        ${active.startsWith(`#/k/${c.id}`) ? h`${nl(`#/k/${c.id}/bank`, h`<span class="mut" style="padding-left:10px">Bank</span>`, c.open_bank ? h`<b>${c.open_bank}</b>` : '')}${nl(`#/k/${c.id}/utfall`, h`<span class="mut" style="padding-left:10px">Utfall</span>`)}${nl(`#/k/${c.id}/leverantorer`, h`<span class="mut" style="padding-left:10px">Leverantörer och regler</span>`)}${nl(`#/k/${c.id}/kunder`, h`<span class="mut" style="padding-left:10px">Kundens användare</span>`)}${nl(`#/k/${c.id}/installningar`, h`<span class="mut" style="padding-left:10px">Inställningar</span>`)}` : ''}`)}
       <div class="who"><span class="who-name">${S.me.name}<br></span><button class="back" data-act="logout">Logga ut</button></div>
     </nav>
     <main id="main" tabindex="-1">${content}</main></div>`);
@@ -373,7 +376,10 @@ async function viewInvoice(clientId, id) {
 
         ${booking ? h`<div class="card"><h2>Bokning i ${c?.ledger_connected ? 'Fortnox' : 'huvudboken'}</h2>
           <p style="margin:0">${booking.state === 'booked' ? h`Bokförd${booking.ledger_ref?.givenNumber ? h` som leverantörsfaktura ${booking.ledger_ref.givenNumber}` : booking.ledger_ref?.series ? h` som verifikation ${booking.ledger_ref.series} ${booking.ledger_ref.number}` : ''}.` : h`Läge: ${booking.state}`}
-          <span class="small mut">Vårt id ${booking.marker}</span></p>${booking.last_error ? h`<p class="err">${booking.last_error}</p>` : ''}</div>` : ''}
+          <span class="small mut">${booking.approved_by ? '' : 'Bokades automatiskt. '}Vårt id ${booking.marker}</span></p>${booking.last_error ? h`<p class="err">${booking.last_error}</p>` : ''}
+          ${t.autoError ? h`<div class="qa" style="margin-top:10px">${chip(['Bokades fel', 'block'])} <span class="small mut">${t.autoError.reported_by} · ${when(t.autoError.created_at)}</span>
+              <div style="margin-top:4px">${ERRKIND[t.autoError.kind] || t.autoError.kind}${t.autoError.note ? h`: ${t.autoError.note}` : ''}</div></div>`
+            : !booking.approved_by && booking.state !== 'failed' ? h`<div class="acts" style="margin-top:10px"><button class="btn ghost" data-act="auto-error">Bokades fel</button></div>` : ''}</div>` : ''}
 
         <div class="card"><h2>Händelser</h2><ul class="chain">${t.log.map((e) => h`<li class="${/block|fail|reject/.test(e.action) ? 'warn' : ''}"><b style="font-weight:500">${e.action}</b> <span class="mut small">${e.actor} · ${when(e.at)}</span></li>`)}</ul>
           <p class="small mut" style="margin:0">Original: ${t.document.filename}</p></div>
@@ -404,6 +410,15 @@ async function viewInvoice(clientId, id) {
     if (!r) return;
     await api('POST', `/clients/${clientId}/invoices/${id}/reject`, { expectedVersion: inv.version, reason: r.reason });
     toast('Avvisad.'); await refreshMe(); go('#/');
+  }));
+  on('auto-error', () => act('auto-error', async () => {
+    const r = await ask({ title: 'Den automatiska bokningen var fel',
+      text: `Rätta verifikationen i ${c?.ledger_connected ? 'Fortnox' : 'huvudboken'}. Här noteras felet så att det syns i utfallet, och regeln för ${inv.supplier_name} går tillbaka till att bara föreslå.`,
+      fields: [{ name: 'kind', label: 'Vad var fel', options: Object.entries(ERRKIND), value: 'account' }, { name: 'note', label: 'Kommentar (valfri)', textarea: true, value: '' }], ok: 'Markera som fel', danger: true });
+    if (!r) return;
+    const res = await api('POST', `/clients/${clientId}/invoices/${id}/auto-error`, { kind: r.kind, ...(r.note?.trim() ? { note: r.note.trim() } : {}) });
+    toast(res.rulePaused ? `Noterat. Regeln för ${inv.supplier_name} föreslår nu bara, så nästa underlag granskas.` : 'Noterat.');
+    route();
   }));
   on('ask-customer', () => act('ask-customer', async () => {
     const text = await askCustomerDialog(clientId, `faktura ${inv.invoice_no} från ${inv.supplier_name}`);
@@ -806,6 +821,81 @@ async function viewSettings(clientId) {
       route();
     } catch (err) { fail(err); }
   };
+}
+
+/* ---------- Utfall ---------- */
+const pct = (x) => (x == null ? '–' : `${Math.round(x * 100)}`);
+async function viewReport(clientId, days) {
+  const c = client(clientId);
+  if (!c) throw new Error('Klienten finns inte eller du saknar behörighet');
+  const r = await api('GET', `/clients/${clientId}/report?days=${days}`);
+  const s = r.summary;
+  const bankDone = r.bank.total ? r.bank.auto / r.bank.total : null;
+  const lvl = { block: 'block', review: 'review', ok: 'ok', info: 'mut' };
+  const go2 = { suppliers: [`#/k/${clientId}/leverantorer`, 'Leverantörer och regler'], settings: [`#/k/${clientId}/installningar`, 'Inställningar'] };
+  const maxWeek = Math.max(1, ...r.weeks.map((w) => w.invoices));
+  shell(h`<div class="fadein">
+    <div class="top"><div><h1>Utfall</h1><div class="sub">${c.name} · Hur ofta förslagen stämde och vad som gick automatiskt</div></div>
+      <div class="tools"><div class="seg" role="radiogroup" aria-label="Period">${[7, 30, 90].map((d) => h`<label><input type="radio" name="days" value="${d}" ${d === days ? new Raw('checked') : ''}><span>${d} dagar</span></label>`)}</div></div></div>
+
+    <div class="kpis">
+      <div class="card kpi"><div class="n"><span data-count="${s.autoShare == null ? '' : Math.round(s.autoShare * 100)}">${pct(s.autoShare)}</span><small> %</small></div><div class="l">Gick automatiskt</div><div class="c">${s.auto} av ${s.decided} avgjorda</div></div>
+      <div class="card kpi"><div class="n"><span data-count="${s.proposalAccuracy == null ? '' : Math.round(s.proposalAccuracy * 100)}">${pct(s.proposalAccuracy)}</span><small> %</small></div><div class="l">Förslagen stämde</div><div class="c">${s.reviewedUnchanged + s.reviewedChanged ? `${s.reviewedUnchanged} av ${s.reviewedUnchanged + s.reviewedChanged} godkända utan ändring` : 'inga granskade förslag med konto än'}</div></div>
+      <div class="card kpi"><div class="n ${s.autoWrong ? 'red' : ''}"><span data-count="${s.autoWrong}">${s.autoWrong}</span></div><div class="l">Fel efter automatik</div><div class="c">${s.auto ? `av ${s.auto} automatiska bokningar` : 'inget har bokats automatiskt än'}</div></div>
+      <div class="card kpi"><div class="n"><span data-count="${bankDone == null ? '' : Math.round(bankDone * 100)}">${pct(bankDone)}</span><small> %</small></div><div class="l">Bankrader utan dig</div><div class="c">${r.bank.total ? `${r.bank.auto} av ${r.bank.total} rader` : 'ingen bank inläst i perioden'}</div></div>
+    </div>
+
+    <div class="card"><h2>Nästa steg</h2><ul class="advice">${r.advice.map((a) => h`<li>${chip([{ block: 'Stoppa', review: 'Se över', ok: 'Möjligt', info: 'Läge' }[a.level], lvl[a.level]])}<span>${a.text}</span>${a.action ? h`<a class="btn ghost sm" href="${go2[a.action][0]}">${go2[a.action][1]}</a>` : ''}</li>`)}</ul></div>
+
+    <div class="sect"><h2>Vecka för vecka</h2><span class="small mut">Fakturor och kvitton som kom in, senaste 8 veckorna</span></div>
+    <div class="card scroll" style="padding:4px 8px"><table class="stack weeks"><thead><tr><th>Vecka</th><th class="num">In</th><th>Fördelning</th><th class="num">Automatiskt</th><th class="num">Förslag rätt</th><th class="num">Fel</th></tr></thead>
+      <tbody>${r.weeks.slice().reverse().map((w) => { const other = w.invoices - w.auto - w.reviewedUnchanged - w.reviewedChanged; return h`<tr>
+        <td data-l="Vecka" class="nw">v. ${isoWeek(w.week)} <span class="small mut">${DAY.format(new Date(w.week))}</span></td>
+        <td data-l="In" class="num">${w.invoices}</td>
+        <td data-l="Fördelning"><div class="wbar" style="width:${Math.max(4, (w.invoices / maxWeek) * 100)}%" title="${w.auto} automatiskt, ${w.reviewedUnchanged} granskade utan ändring, ${w.reviewedChanged} ändrade, ${other} utan förslag eller väntar">
+          ${w.invoices ? h`<i class="a" style="flex:${w.auto - w.autoWrong}"></i><i class="x" style="flex:${w.autoWrong}"></i><i class="u" style="flex:${w.reviewedUnchanged}"></i><i class="c" style="flex:${w.reviewedChanged}"></i><i class="o" style="flex:${other}"></i>` : ''}</div></td>
+        <td data-l="Automatiskt" class="num">${w.autoShare == null ? '–' : `${pct(w.autoShare)} %`}</td>
+        <td data-l="Förslag rätt" class="num">${w.proposalAccuracy == null ? '–' : `${pct(w.proposalAccuracy)} %`}</td>
+        <td data-l="Fel" class="num">${w.autoWrong ? h`<b class="red">${w.autoWrong}</b>` : '0'}</td></tr>`; })}</tbody></table>
+      <div class="legend small mut"><span><i class="a"></i>Automatiskt</span><span><i class="x"></i>Automatiskt, fel</span><span><i class="u"></i>Granskat, förslaget rätt</span><span><i class="c"></i>Granskat, konto ändrat</span><span><i class="o"></i>Utan förslag eller väntar</span></div></div>
+
+    <div class="grid2" style="margin-top:22px">
+      <div class="card"><h2>Underlag in</h2>
+        <p style="margin:0 0 8px">${r.documents.total} underlag, ${r.documents.readWithoutHelp} lästes utan hjälp${r.documents.needsHuman ? `, ${r.documents.needsHuman} behövde en människa` : ''}.</p>
+        <div class="small mut">${Object.entries(r.documents.byChannel).map(([k, v]) => `${CHANNEL[k] || k} ${v}`).join(' · ') || 'Inga underlag i perioden.'}</div></div>
+      <div class="card"><h2>Granskat</h2>
+        <p style="margin:0 0 8px">${s.reviewed} godkänd${s.reviewed === 1 ? '' : 'a'} av en människa, ${s.rejected} avvisad${s.rejected === 1 ? '' : 'e'}, ${s.waiting} väntar.</p>
+        <div class="small mut">${s.reviewedWithoutProposal ? `${s.reviewedWithoutProposal} saknade regel och fick konto för hand. ` : ''}${s.couldHaveBeenAuto.length ? `${s.couldHaveBeenAuto.length} hade kunnat gå automatiskt: förslaget var rätt och bara en gräns eller regelns läge stod i vägen.` : ''}</div></div>
+    </div>
+
+    ${r.errors.length ? h`<div class="sect"><h2>Fel efter automatik</h2></div><div class="card scroll" style="padding:4px 8px"><table class="stack"><thead><tr><th>Leverantör</th><th class="num">Belopp</th><th>Fel</th><th>Markerat</th></tr></thead>
+      <tbody>${r.errors.map((e) => h`<tr class="row" data-href="#/k/${clientId}/f/${e.invoice_id}"><td data-l="Leverantör">${e.supplier_name}</td><td data-l="Belopp" class="num">${money(e.total_ore)}</td>
+        <td data-l="Fel">${ERRKIND[e.kind] || e.kind}${e.note ? h`<div class="small mut">${e.note}</div>` : ''}</td><td data-l="Markerat" class="small mut">${e.reported_by} · ${when(e.created_at)}</td></tr>`)}</tbody></table></div>` : ''}
+  </div>`, `#/k/${clientId}/utfall`);
+  document.querySelectorAll('input[name=days]').forEach((i) => (i.onchange = () => go(`#/k/${clientId}/utfall/${i.value}`)));
+  document.querySelectorAll('tr[data-href]').forEach((tr) => (tr.onclick = () => go(tr.dataset.href)));
+  countUp(document.querySelectorAll('[data-count]'));
+}
+function isoWeek(monday) {
+  const d = new Date(`${monday}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + 3);
+  const jan4 = new Date(Date.UTC(d.getUTCFullYear(), 0, 4));
+  return 1 + Math.round(((d - jan4) / 86400000 - 3 + ((jan4.getUTCDay() + 6) % 7)) / 7);
+}
+/** Siffrorna räknas upp när sidan visas. Inte för den som valt mindre rörelse. */
+function countUp(els) {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  els.forEach((el) => {
+    const to = Number(el.dataset.count);
+    if (!el.dataset.count || !Number.isFinite(to) || to === 0) return;
+    const t0 = performance.now();
+    const tick = (t) => {
+      const p = Math.min((t - t0) / 1100, 1);
+      el.textContent = String(Math.round(to * (1 - Math.pow(2, -10 * p))));
+      if (p < 1) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
 }
 
 /* ---------- Frågor till kunden (byråns sida) ---------- */

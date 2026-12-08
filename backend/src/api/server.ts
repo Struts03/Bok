@@ -12,6 +12,7 @@ import { acceptInvite, answerQuestion, askCustomer, INVITE_DAYS, inviteCustomer,
 import { registerWeb } from './web.js';
 import { readSettings, SettingsSchema, updateSettings } from '../services/settings.js';
 import { inbox, inboundAddress, newInboundAddress, receiveEmail } from '../services/email.js';
+import { ERROR_KINDS, outcomeReport, reportAutoError } from '../services/report.js';
 import { approveBankRule, bankOverview, decideBankTransaction, importStatement, matchCandidates, pauseBankRule, proposeBankRule } from '../services/bank.js';
 import { approveRuleVersion, bookedWithAccount, createSupplier, proposeRuleVersion, SOLO_MIN_HISTORY } from '../services/rules.js';
 import type { DocumentStore } from '../storage/documents.js';
@@ -361,7 +362,8 @@ export function buildApp(deps: AppDeps) {
       const events = await tx.query("SELECT actor, entity, action, data, at FROM audit_events WHERE entity_id = $1 OR data->>'invoiceId' = $1 ORDER BY id", [id]);
       const questions = await tx.query(`SELECT q.id, q.text, q.asked_by, q.created_at, q.answer, q.answered_at, q.answer_document_id, u.name AS answered_by_name
         FROM questions q LEFT JOIN users u ON u.id = q.answered_by WHERE q.invoice_id = $1 ORDER BY q.created_at`, [id]);
-      return { invoice: inv, document: doc.rows[0], fields: fields.rows, proposals: proposals.rows, bookings: intents.rows, log: events.rows, questions: questions.rows };
+      const autoError = (await tx.query('SELECT e.kind, e.note, e.created_at, u.name AS reported_by FROM auto_errors e JOIN users u ON u.id = e.reported_by WHERE e.invoice_id = $1', [id])).rows[0] ?? null;
+      return { invoice: inv, document: doc.rows[0], fields: fields.rows, proposals: proposals.rows, bookings: intents.rows, log: events.rows, questions: questions.rows, autoError };
     });
   });
 
@@ -504,6 +506,20 @@ export function buildApp(deps: AppDeps) {
     if (!a) return;
     await pauseBankRule(db, a.u, a.clientId, (req.params as { id: string }).id);
     return { ok: true };
+  });
+
+  // Utfallet: hur ofta förslagen stämde, vad som gick automatiskt och vad som blev fel.
+  app.get('/clients/:clientId/report', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    const { days } = z.object({ days: z.coerce.number().int().refine((d) => [7, 30, 90].includes(d), 'days är 7, 30 eller 90').default(30) }).parse(req.query);
+    return outcomeReport(db, a.clientId, { days });
+  });
+  app.post('/clients/:clientId/invoices/:id/auto-error', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    const b = z.object({ kind: z.enum(ERROR_KINDS), note: z.string().max(500).optional() }).parse(req.body);
+    return reportAutoError(db, a.u, a.clientId, (req.params as { id: string }).id, b);
   });
 
   app.get('/clients/:clientId/inbox', async (req, reply) => {

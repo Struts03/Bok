@@ -23,7 +23,7 @@ npm start              # API på :3000, tolkning och utkorg var 2:a sekund
 ```
 
 ```bash
-npm test               # 197 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik, moms, avstämning, bokslut, årsredovisning och API
+npm test               # 201 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik, moms, avstämning, bokslut, årsredovisning, 3:12 och API
 ```
 
 Testerna behöver databasen `bokforing_test` och rollerna `app_owner` (ägare) och `app_user` (appen). Se `test/helpers.ts`.
@@ -171,6 +171,16 @@ Under **Årsredovisning** gör Bok årsredovisningen enligt K2 (BFNAR 2016:10) f
 Det som inte finns i bokföringen fylls i under **Fyll i uppgifter**: verksamheten, säte, väsentliga händelser, medelantal anställda, utdelning och styrelsen. Bok kontrollerar att utdelningen ryms i det fria egna kapitalet och att balansräkningen går jämnt ut. **Skriv ut eller spara som PDF** ger ett A4-dokument med en del per sida, att skriva under och skicka till Bolagsverket. Digital inlämning till Bolagsverket finns inte än.
 
 Bredvid visas underlaget till inkomstdeklarationen: INK2 sidan 1 (överskott eller underskott), INK2S med skattemässiga justeringar och INK2R summerat per SRU-kod i Fortnox kontoplan. Konton utan SRU-kod listas. Punktnumren i INK2S ska kontrolleras mot årets blankett. Bok skapar ingen SRU-fil än.
+
+## Lön eller utdelning (3:12)
+
+Under **Lön eller utdelning** räknar Bok enligt 3:12-reglerna från 2026:
+
+- **Gränsbeloppet** för nästa utdelning: grundbelopp (4 inkomstbasbelopp för året före, efter ägarandel), lönebaserat utrymme (50 % av andelen av årets löner över 8 inkomstbasbelopp, högst 50 gånger egen lön) och sparat utdelningsutrymme från senaste K10, som inte längre räknas upp. Räntebaserat utrymme anges för hand.
+- **Föreslagen utdelning:** gränsbeloppet, men inte mer än det fria egna kapitalet enligt årsredovisningen. Den kan föras in i årsredovisningens resultatdisposition med en knapp.
+- **Lön i år:** jämförelse av lön 0 kr, vid brytpunkten, vid 8 inkomstbasbelopp och hela vinsten som lön, med utdelning nästa år, pengar till ägaren och hur många öre per krona av bolagets vinst som når ägaren. Anger ägaren vad hen behöver efter skatt räknar Bok fram den lägsta lön som räcker.
+
+Lön räknas förenklat (kommunalskatt och statlig skatt över brytpunkten, utan grundavdrag och jobbskatteavdrag). Inkomstbasbeloppen och reglerna kommer från sekundära källor och står i en regeltabell i `src/domain/owner.ts`, markerad `VERIFIERA`. Det är beslutsunderlag, inte skatterådgivning.
 
 ## Lär av Fortnox
 

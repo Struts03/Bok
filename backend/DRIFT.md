@@ -95,6 +95,7 @@ Prova sedan i ett testbolag hos Fortnox innan ditt riktiga bolag kopplas:
 5. Öppna **Avstämning** och tryck **Hämta bokföringen**. Jämför sedan med Fortnox: antalet verifikationer i räkenskapsåret, saldot på 1930 och balansräkningen. Saknas ingående balanser (Fortnox fält `BalanceBroughtForward`, markerat `VERIFIERA`) varnar Bok för det.
 6. Bokslutet: öppna **Bokslut** för ett år som redan är avslutat i Fortnox. Det ska stå att bokslutet redan är gjort. Prova att bokföra ett bokslut först i ett testbolag, och kontrollera att Fortnox har kontot för årets periodiseringsfond (BAS 2126 för 2026, markerat `VERIFIERA`).
 7. Årsredovisningen: öppna **Årsredovisning** för förra året och jämför resultat- och balansräkningen med Fortnox rapporter för samma år. Kontrollera att kontona har SRU-koder i Fortnox kontoplan och att punktnumren i INK2S stämmer med årets blankett (markerat `VERIFIERA` i `src/domain/annual.ts`).
+8. Lön eller utdelning: kontrollera inkomstbasbeloppen och 3:12-reglerna i `src/domain/owner.ts` mot Skatteverket (sidan om gränsbelopp och Belopp och procent för året), och fyll i ditt sparade utdelningsutrymme från senaste K10 under **Dina uppgifter**.
 
 ## 5. Slå på LLM-tolkningen
 

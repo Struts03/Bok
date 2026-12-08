@@ -22,6 +22,7 @@ import { receivables } from '../services/receivables.js';
 import { closingStatus, startLedgerSync } from '../services/ledger-copy.js';
 import { postYearEnd, saveYearEndDraft, yearEndStatus } from '../services/yearend.js';
 import { annualReport, saveAnnualDraft } from '../services/annual.js';
+import { ownerAdvice, saveOwnerInputs } from '../services/owner.js';
 import type { DocumentStore } from '../storage/documents.js';
 import type { ExtractionWorker } from '../extraction/worker.js';
 
@@ -751,6 +752,19 @@ export function buildApp(deps: AppDeps) {
     const { yearId } = req.params as { yearId: string };
     await saveAnnualDraft(db, a.u.name, a.clientId, yearId, req.body);
     return annualReport(db, a.clientId, yearId);
+  });
+
+  // Lön eller utdelning (3:12).
+  app.get('/clients/:clientId/owner', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    return ownerAdvice(db, a.clientId);
+  });
+  app.put('/clients/:clientId/owner', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    await saveOwnerInputs(db, a.u.name, a.clientId, req.body);
+    return ownerAdvice(db, a.clientId);
   });
 
   // Leverantörer med regelversioner. Versioner som väntar på godkännande syns för alla utom den som föreslog.

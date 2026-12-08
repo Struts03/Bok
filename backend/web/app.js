@@ -145,6 +145,7 @@ async function route() {
     else if ((r = m(/^#\/k\/([\w-]+)\/avstamning$/))) await viewClosing(r[1]);
     else if ((r = m(/^#\/k\/([\w-]+)\/bokslut(?:\/(\d{4}))?$/))) await viewYearEnd(r[1], r[2]);
     else if ((r = m(/^#\/k\/([\w-]+)\/arsredovisning(?:\/(\d{4}))?$/))) await viewAnnual(r[1], r[2]);
+    else if ((r = m(/^#\/k\/([\w-]+)\/lon-utdelning$/))) await viewOwner(r[1]);
     else await viewQueue();
   } catch (e) {
     if (e.message === 'Inte inloggad') return;
@@ -169,7 +170,7 @@ function shell(content, active = location.hash) {
       <div class="grp">Klienter</div>
       ${S.clients.map((c) => h`
         ${nl(`#/k/${c.id}/underlag`, c.name, c.open_invoices + c.open_documents ? h`<b>${c.open_invoices + c.open_documents}</b>` : '')}
-        ${active.startsWith(`#/k/${c.id}`) ? h`${nl(`#/k/${c.id}/bank`, h`<span class="mut" style="padding-left:10px">Bank</span>`, c.open_bank ? h`<b>${c.open_bank}</b>` : '')}${nl(`#/k/${c.id}/kundfakturor`, h`<span class="mut" style="padding-left:10px">Kundfakturor</span>`)}${nl(`#/k/${c.id}/moms`, h`<span class="mut" style="padding-left:10px">Moms</span>`)}${nl(`#/k/${c.id}/avstamning`, h`<span class="mut" style="padding-left:10px">Avstämning</span>`)}${nl(`#/k/${c.id}/bokslut`, h`<span class="mut" style="padding-left:10px">Bokslut</span>`)}${nl(`#/k/${c.id}/arsredovisning`, h`<span class="mut" style="padding-left:10px">Årsredovisning</span>`)}${nl(`#/k/${c.id}/utfall`, h`<span class="mut" style="padding-left:10px">Utfall</span>`)}${nl(`#/k/${c.id}/leverantorer`, h`<span class="mut" style="padding-left:10px">Leverantörer och regler</span>`)}${nl(`#/k/${c.id}/kunder`, h`<span class="mut" style="padding-left:10px">Kundens användare</span>`)}${nl(`#/k/${c.id}/installningar`, h`<span class="mut" style="padding-left:10px">Inställningar</span>`)}` : ''}`)}
+        ${active.startsWith(`#/k/${c.id}`) ? h`${nl(`#/k/${c.id}/bank`, h`<span class="mut" style="padding-left:10px">Bank</span>`, c.open_bank ? h`<b>${c.open_bank}</b>` : '')}${nl(`#/k/${c.id}/kundfakturor`, h`<span class="mut" style="padding-left:10px">Kundfakturor</span>`)}${nl(`#/k/${c.id}/moms`, h`<span class="mut" style="padding-left:10px">Moms</span>`)}${nl(`#/k/${c.id}/avstamning`, h`<span class="mut" style="padding-left:10px">Avstämning</span>`)}${nl(`#/k/${c.id}/bokslut`, h`<span class="mut" style="padding-left:10px">Bokslut</span>`)}${nl(`#/k/${c.id}/arsredovisning`, h`<span class="mut" style="padding-left:10px">Årsredovisning</span>`)}${nl(`#/k/${c.id}/lon-utdelning`, h`<span class="mut" style="padding-left:10px">Lön eller utdelning</span>`)}${nl(`#/k/${c.id}/utfall`, h`<span class="mut" style="padding-left:10px">Utfall</span>`)}${nl(`#/k/${c.id}/leverantorer`, h`<span class="mut" style="padding-left:10px">Leverantörer och regler</span>`)}${nl(`#/k/${c.id}/kunder`, h`<span class="mut" style="padding-left:10px">Kundens användare</span>`)}${nl(`#/k/${c.id}/installningar`, h`<span class="mut" style="padding-left:10px">Inställningar</span>`)}` : ''}`)}
       <div class="who"><span class="who-name">${S.me.name}<br></span><button class="back" data-act="logout">Logga ut</button></div>
     </nav>
     <main id="main" tabindex="-1">${content}</main></div>`);
@@ -1302,6 +1303,89 @@ async function viewAnnual(clientId, yearId) {
         employees: v.employees.trim() === '' ? null : Number(v.employees), dividendOre: parseKr(v.dividend) || 0 });
     } catch (e) { return fail(e); }
     await viewAnnual(clientId, y.id);
+  };
+}
+
+/* ---------- Lön eller utdelning (3:12) ---------- */
+async function viewOwner(clientId) {
+  const c = client(clientId);
+  if (!c) throw new Error('Klienten finns inte eller du saknar behörighet');
+  const r = await api('GET', `/clients/${clientId}/owner`);
+  const here = `#/k/${clientId}/lon-utdelning`;
+  const head = h`<div class="top"><div><h1>Lön eller utdelning</h1><div class="sub">${c.name} · 3:12-reglerna från 2026${r.updatedBy ? ` · uppgifter ändrade av ${r.updatedBy} ${when(r.updatedAt)}` : ''}</div></div>
+    <div class="tools"><button class="btn" data-act="inputs">Dina uppgifter</button></div></div>`;
+  if (!r.year) {
+    shell(h`<div class="fadein">${head}<div class="card stack3"><b>Bok behöver bokföringen först</b><span class="small mut">Råden räknas på Boks kopia av bokföringen i Fortnox. Hämta den under Avstämning.</span>
+      <div><a class="btn pri" href="#/k/${clientId}/avstamning">Till avstämningen</a></div></div></div>`, here);
+  } else {
+    const n = r.next;
+    const p = r.plan;
+    const i = r.inputs;
+    const yr = r.year.to.slice(0, 4);
+    const rec = p?.recommended;
+    const kr0 = (o) => `${wholeKr(o)} kr`;
+    shell(h`<div class="fadein">${head}
+      ${n ? h`<div class="kpis">
+        <div class="card kpi"><div class="n">${wholeKr(n.limit.totalOre)} <small>kr</small></div><div class="l">Gränsbelopp ${n.dividendYear}</div><div class="c">utdelning upp till det beskattas med 20 %</div></div>
+        <div class="card kpi"><div class="n">${wholeKr(n.freeEquityOre)} <small>kr</small></div><div class="l">Fritt eget kapital ${n.basisYear}</div><div class="c">${n.draft ? 'enligt utkastet till årsredovisning' : 'enligt årsredovisningen'}</div></div>
+        <div class="card kpi"><div class="n">${wholeKr(n.suggestedOre)} <small>kr</small></div><div class="l">Föreslagen utdelning ${n.dividendYear}</div><div class="c">${kr0(n.netOre)} kvar efter skatt</div></div>
+        ${rec ? h`<div class="card kpi"><div class="n">${wholeKr(rec.salaryOre)} <small>kr</small></div><div class="l">Lön ${yr} för ditt behov</div><div class="c">${p.reachable ? `${wholeKr(Math.round(rec.salaryOre / 12))} kr i månaden` : 'vinsten räcker inte till hela behovet'}</div></div>`
+          : h`<div class="card kpi" style="display:flex;flex-direction:column;justify-content:space-between"><div class="l"><b style="font-weight:500">Hur mycket behöver du ut i år?</b></div><div class="c">Efter skatt. Då räknar Bok fram lönen.</div><div><button class="btn sm pri" data-act="inputs" style="margin-top:8px">Ange</button></div></div>`}
+      </div>` : ''}
+      ${r.warnings.length ? h`<div class="card stack3" style="margin-bottom:16px"><ul class="chk">${r.warnings.map((w) => h`<li><span class="ic warn">!</span><span>${w}</span></li>`)}</ul></div>` : ''}
+      <div class="ye">
+        ${n ? h`<div class="card"><b>Utdelning ${n.dividendYear} på vinsten ${n.basisYear}</b>
+          <table style="margin-top:8px"><tbody>
+            <tr><td>Grundbelopp<div class="small mut">4 inkomstbasbelopp (${wholeKr(n.limit.ibbOre)} kr för ${n.dividendYear - 1})${i.ownershipPct < 100 ? `, ${String(i.ownershipPct).replace('.', ',')} % av det` : ''}</div></td><td class="num nw">${kr0(n.limit.baseOre)}</td></tr>
+            <tr><td>Lönebaserat utrymme<div class="small mut">Löner ${n.basisYear}: ${kr0(n.salariesOre)}. Hälften av det som överstiger ${kr0(n.limit.wageThresholdOre)}.</div></td><td class="num nw">${kr0(n.limit.wageOre)}</td></tr>
+            <tr><td>Sparat utdelningsutrymme<div class="small mut">från förra årets K10</div></td><td class="num nw">${kr0(n.limit.savedOre)}</td></tr>
+            ${n.limit.interestOre ? h`<tr><td>Räntebaserat utrymme</td><td class="num nw">${kr0(n.limit.interestOre)}</td></tr>` : ''}
+            <tr class="tot"><td>Gränsbelopp</td><td class="num nw">${kr0(n.limit.totalOre)}</td></tr></tbody></table>
+          <p class="small" style="margin:10px 0 0">${n.suggestedOre ? `Dela ut ${kr0(n.suggestedOre)}. Det beskattas med 20 %, alltså ${kr0(n.suggestedOre - n.netOre)}.` : 'Det finns inget att dela ut med låg skatt.'} ${n.limit.totalOre > n.suggestedOre ? `Det som inte delas ut, ${kr0(n.limit.totalOre - n.suggestedOre)}, sparas till nästa år.` : ''}</p>
+          ${n.bankOre != null && n.suggestedOre > n.bankOre ? h`<p class="small" style="color:var(--red)">Banken har bara ${kr0(n.bankOre)}. Utdelningen måste kunna betalas.</p>` : ''}
+          <div class="acts" style="margin-top:12px">${n.plannedDividendOre === n.suggestedOre ? h`<span class="small mut">Föreslaget i årsredovisningen ${n.basisYear}.</span>` : h`<button class="btn pri sm" data-act="to-annual" ${n.suggestedOre ? '' : new Raw('disabled')}>Föreslå i årsredovisningen ${n.basisYear}</button>`}
+            <a class="btn ghost sm" href="#/k/${clientId}/arsredovisning/${n.basisYearId}">Till årsredovisningen</a></div></div>` : h`<div class="card"><b>Utdelning</b><div class="small mut">Det finns inget avslutat år att dela ut från i Boks kopia.</div></div>`}
+        ${p ? h`<div class="card"><b>Lön ${yr} och utdelning ${Number(yr) + 1}</b>
+          <div class="small mut" style="margin-bottom:8px">Bolagets resultat före din lön: ${kr0(r.profit.ore)} ${r.profit.manual ? '(ditt eget antagande)' : r.profit.monthsElapsed >= 11 ? '(hittills i år)' : `(prognos för helåret, ${r.profit.monthsElapsed} månader hittills)`}. Vinsten efter lön och bolagsskatt delas ut nästa år upp till gränsbeloppet, resten blir kvar i bolaget.</div>
+          <table class="small"><thead><tr><th>Lön per år</th><th class="num">Utdelning</th><th class="num">Till dig</th><th class="num" title="Det du får efter skatt per krona av bolagets vinst som går åt">Per krona</th><th class="num">Kvar i bolaget</th></tr></thead>
+            <tbody>${p.points.map((x) => h`<tr${rec && x.salaryOre === rec.salaryOre ? new Raw(' class="tot"') : ''}><td class="nw">${kr0(x.salaryOre)}${x.salaryOre === p.breakpointOre ? h`<div class="mut">brytpunkten</div>` : x.salaryOre === p.wageThresholdOre ? h`<div class="mut">8 inkomstbasbelopp</div>` : x.salaryOre === p.affordableOre && x.salaryOre ? h`<div class="mut">hela vinsten som lön</div>` : ''}</td>
+              <td class="num">${wholeKr(x.dividendOre)}</td><td class="num">${wholeKr(x.netOre)}</td><td class="num">${x.perKrona == null ? '–' : `${Math.round(x.perKrona * 100)} öre`}</td><td class="num">${wholeKr(x.leftInCompanyOre)}</td></tr>`)}</tbody></table>
+          <p class="small" style="margin:10px 0 0">${rec ? (p.reachable ? `Du behöver ${kr0(i.needNetOre)} efter skatt. ${rec.salaryOre ? `Ta ut ${kr0(rec.salaryOre)} i lön i år (${kr0(Math.round(rec.salaryOre / 12))} i månaden) och ${kr0(rec.dividendOre)} i utdelning nästa år.` : `Utdelningen nästa år, ${kr0(rec.dividendOre)}, räcker. Ingen lön behövs.`}` : `Vinsten räcker inte till ${kr0(i.needNetOre)} efter skatt. Raden ovan visar lön upp till brytpunkten.`) : 'Utdelning inom gränsbeloppet är billigast. Behöver du mer är lön upp till brytpunkten näst billigast, och den ger pension och sjukpenning. Över brytpunkten är det bättre att låta pengarna stå kvar i bolaget.'}
+          ${p.points.some((x) => x.wageSpaceOre) ? ` Lön över ${kr0(p.wageThresholdOre)} ökar gränsbeloppet med hälften av det som överstiger.` : ''}</p>
+          ${r.salariesOre ? h`<p class="small mut">Lön bokförd hittills i år: ${kr0(r.salariesOre)}.</p>` : ''}</div>` : ''}
+      </div>
+      <div class="card" style="margin-top:16px"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px"><b>Antaganden</b><button class="btn sm ghost" data-act="inputs">Ändra</button></div>
+        <div class="small mut" style="margin-top:6px">Ägarandel ${String(i.ownershipPct).replace('.', ',')} % · sparat utdelningsutrymme ${kr0(i.savedOre)} · kommunalskatt ${String(i.municipalPct).replace('.', ',')} % · brytpunkt för statlig skatt ${kr0(i.breakpointOre)} · arbetsgivaravgift 31,42 % · bolagsskatt 20,6 %.
+        Lön räknas förenklat utan grundavdrag och jobbskatteavdrag, så lön är i verkligheten något billigare än här. Pension och sjukpenninggrundande inkomst syns inte i siffrorna men talar för lön. Inkomstbasbeloppen och reglerna är hämtade från sekundära källor och ska kontrolleras mot Skatteverket. Det här är beslutsunderlag, inte skatterådgivning.</div></div>
+    </div>`, here);
+  }
+  for (const b of document.querySelectorAll('[data-act=inputs]')) b.onclick = async () => {
+    const i = r.inputs;
+    const v = await ask({ title: 'Dina uppgifter', text: 'Används bara för råden om lön och utdelning.', ok: 'Spara', fields: [
+      { name: 'own', label: 'Din ägarandel (%)', value: String(i.ownershipPct).replace('.', ','), inputmode: 'decimal' },
+      { name: 'saved', label: 'Sparat utdelningsutrymme enligt senaste K10 (kr)', value: String(i.savedOre / 100), inputmode: 'decimal' },
+      { name: 'interest', label: 'Räntebaserat utrymme (kr), bara om omkostnadsbeloppet är över 100 000 kr', value: String(i.interestSpaceOre / 100), inputmode: 'decimal' },
+      { name: 'mun', label: 'Din kommunalskatt (%)', value: String(i.municipalPct).replace('.', ','), inputmode: 'decimal' },
+      { name: 'bp', label: 'Brytpunkt för statlig skatt, årslön (kr)', value: String(i.breakpointOre / 100), inputmode: 'decimal' },
+      { name: 'need', label: 'Vad du behöver ut efter skatt under ett år (kr), tomt: visa bara jämförelsen', value: i.needNetOre == null ? '' : String(i.needNetOre / 100), inputmode: 'decimal' },
+      { name: 'profit', label: 'Bolagets resultat i år före din lön (kr), tomt: från bokföringen', value: i.profitOre == null ? '' : String(i.profitOre / 100), inputmode: 'decimal' },
+    ] });
+    if (!v) return;
+    const num = (x) => Number(String(x).replace(/\s/g, '').replace(',', '.'));
+    try {
+      await api('PUT', `/clients/${clientId}/owner`, { ownershipPct: num(v.own), savedOre: parseKr(v.saved) || 0, interestSpaceOre: parseKr(v.interest) || 0,
+        municipalPct: num(v.mun), breakpointOre: parseKr(v.bp), profitOre: v.profit.trim() === '' ? null : parseKr(v.profit), needNetOre: v.need.trim() === '' ? null : parseKr(v.need) });
+    } catch (e) { return fail(e); }
+    await viewOwner(clientId);
+  };
+  const ta = $('[data-act=to-annual]');
+  if (ta) ta.onclick = async () => {
+    try {
+      const ar = await api('GET', `/clients/${clientId}/annual-report?year=${r.next.basisYearId}`);
+      await api('PUT', `/clients/${clientId}/annual-report/${r.next.basisYearId}`, { ...ar.inputs, dividendOre: r.next.suggestedOre });
+      toast(`Utdelningen ${wholeKr(r.next.suggestedOre)} kr är föreslagen i årsredovisningen ${r.next.basisYear}`);
+    } catch (e) { return fail(e); }
+    await viewOwner(clientId);
   };
 }
 

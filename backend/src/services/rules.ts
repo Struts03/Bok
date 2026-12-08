@@ -41,12 +41,16 @@ export async function proposeRuleVersion(db: Db, user: User, clientId: string, s
 /** Ensamläge: så många bokförda underlag med regelns konto krävs innan ägaren får godkänna sin egen regel. */
 export const SOLO_MIN_HISTORY = 3;
 
-/** Bokförda underlag från leverantören där kostnaden hamnade på kontot. Det är beviset för att regeln stämmer. */
+/**
+ * Bokförda underlag från leverantören där kostnaden hamnade på kontot. Det är beviset för att regeln stämmer.
+ * Fakturor som bokförts i huvudboken innan Bok kopplades in (ledger_history) räknas också.
+ */
 export async function bookedWithAccount(tx: Tx, supplierId: string, account: number): Promise<number> {
   const r = await tx.query(
-    `SELECT count(DISTINCT i.id)::int AS n FROM invoices i
-     JOIN booking_intents b ON b.invoice_id = i.id AND b.state = 'booked'
-     WHERE i.supplier_id = $1 AND jsonb_path_exists(b.payload, '$.**.lines[*] ? (@.account == $acct && @.debitOre > 0)', jsonb_build_object('acct', $2::int))`,
+    `SELECT (SELECT count(DISTINCT i.id) FROM invoices i
+             JOIN booking_intents b ON b.invoice_id = i.id AND b.state = 'booked'
+             WHERE i.supplier_id = $1 AND jsonb_path_exists(b.payload, '$.**.lines[*] ? (@.account == $acct && @.debitOre > 0)', jsonb_build_object('acct', $2::int)))::int
+          + (SELECT count(*) FROM ledger_history h WHERE h.supplier_id = $1 AND h.account = $2::int)::int AS n`,
     [supplierId, account],
   );
   return r.rows[0].n as number;

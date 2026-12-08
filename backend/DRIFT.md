@@ -144,6 +144,8 @@ Mejl utan bilaga men med ett digitalt kvitto i texten sparas som PDF och tolkas.
 
 ## 8. Från skuggläge till automatik
 
+Börja med att låta Bok lära sig av Fortnox: **Leverantörer och regler**, **Läs historiken**. Granska förslagen och tryck **Godkänn N regler som automatiska**. Återkommande leverantörer har då regler från första dagen, och skuggläget behöver bara täcka nya leverantörer.
+
 | Fas | Inställning | Vad du gör |
 |---|---|---|
 | Skuggläge, 2–4 veckor | `--gräns 0` | Ladda upp allt. Godkänn eller rätta varje förslag. **Utfall** visar hur ofta förslaget var rätt. |

@@ -153,7 +153,10 @@ export async function propose(db: Db, ledger: LedgerPort, clientId: string, invo
     const supplier = (await tx.query('SELECT id, bankgiro FROM suppliers WHERE client_id = $1 AND orgnr = $2', [clientId, inv.supplier_orgnr])).rows[0];
     const rule = supplier ? await activeRule(tx, supplier.id) : undefined;
     const median = supplier
-      ? (await tx.query("SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY abs(total_ore)) AS m FROM invoices WHERE supplier_id = $1 AND status = 'booked'", [supplier.id])).rows[0]?.m
+      ? (await tx.query(
+        `SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY t) AS m FROM (
+           SELECT abs(total_ore) AS t FROM invoices WHERE supplier_id = $1 AND status = 'booked'
+           UNION ALL SELECT abs(total_ore) FROM ledger_history WHERE supplier_id = $1 AND currency = 'SEK') x`, [supplier.id])).rows[0]?.m
       : null;
     const possible = (await tx.query(
       `SELECT 1 FROM invoices WHERE client_id = $1 AND id <> $2 AND supplier_orgnr = $3 AND invoice_date = $4 AND total_ore = $5 AND status NOT IN ('rejected','duplicate') LIMIT 1`,

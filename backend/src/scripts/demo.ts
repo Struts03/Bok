@@ -53,6 +53,8 @@ await owner.query(`
     ('${ANNA.id}', '${FIRM}', '${ANNA.name}', 'anna@demo.test');
   INSERT INTO assignments VALUES ('${ERIK.id}', '${ALFA}', 'konsult'), ('${ERIK.id}', '${BETA}', 'konsult'), ('${SARA.id}', '${ALFA}', 'granskare'),
     ('${ANNA.id}', '${ALFA}', 'kund');
+  -- Demohuvudboken i minnet räknas som kopplad, så att historiken från "Fortnox" går att läsa.
+  INSERT INTO ledger_connections (client_id, provider) VALUES ('${ALFA}', 'fortnox'), ('${BETA}', 'fortnox');
 `);
 await owner.end();
 

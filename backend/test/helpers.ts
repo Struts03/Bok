@@ -1,3 +1,4 @@
+import type { HistoryInvoice } from '../src/domain/history.js';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -161,6 +162,14 @@ export class FakeLedger implements LedgerPort {
 
   async attachFile(ref: LedgerRef, file: FileToAttach) {
     if (ref.kind === 'supplier_invoice') this.invoices.find((x) => x.givenNumber === ref.givenNumber)!.files.push(file.filename);
+  }
+
+  /** Leverantörsfakturor som bokförts innan Bok kopplades in. */
+  history: HistoryInvoice[] = [];
+  async supplierInvoiceHistory(fromDate: string, onProgress?: (n: number) => void) {
+    const out = this.history.filter((h) => h.date >= fromDate);
+    onProgress?.(out.length);
+    return out;
   }
 
   async lockedThrough() {

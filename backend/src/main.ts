@@ -10,6 +10,7 @@ import { FortnoxHttp } from './fortnox/http.js';
 import { FortnoxOAuth } from './fortnox/oauth.js';
 import { DbTokenProvider } from './fortnox/tokens.js';
 import { MemoryLedger } from './ledger/memory.js';
+import { demoLedgerHistory } from './ledger/demo-history.js';
 import type { LedgerPort } from './ledger/port.js';
 import { OutboxWorker } from './outbox/worker.js';
 import { reconcileBank } from './services/bank.js';
@@ -41,7 +42,11 @@ if (memory) console.warn('LEDGER=memory: inget bokförs i Fortnox. Bara för dem
 function ledgerFor(clientId: string): LedgerPort {
   if (memory) {
     let l = ledgers.get(clientId);
-    if (!l) ledgers.set(clientId, (l = new MemoryLedger()));
+    if (!l) {
+      const m = new MemoryLedger();
+      m.history = demoLedgerHistory();
+      ledgers.set(clientId, (l = m));
+    }
     return l;
   }
   if (!oauth) throw new Error('Fortnox är inte konfigurerat (FORTNOX_CLIENT_ID saknas)');

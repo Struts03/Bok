@@ -252,3 +252,7 @@ table.weeks td:nth-child(3){width:40%}
 .cardrow .acts{flex:0 0 auto;flex-wrap:nowrap;gap:4px}
 .cardrow .btn{white-space:nowrap}
 @media (max-width:640px){.cardrow{flex-direction:column;align-items:flex-start}}
+
+.nextstep{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:14px}
+.nextstep .btn{flex:0 0 auto;white-space:nowrap}
+@media (max-width:640px){.nextstep{flex-direction:column;align-items:flex-start}}

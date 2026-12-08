@@ -1,0 +1,47 @@
+/**
+ * Påhittad historik för demohuvudboken (LEDGER=memory): leverantörsfakturor som om de
+ * bokförts i Fortnox före Bok. Alla namn och nummer är syntetiska.
+ */
+import type { HistoryInvoice } from '../domain/history.js';
+
+/** Org.nr med giltig kontrollsiffra ur nio siffror. */
+function orgnr(nine: string) {
+  let sum = 0;
+  for (let i = 0; i < 9; i++) {
+    const d = Number(nine[i]) * (i % 2 === 0 ? 2 : 1);
+    sum += d > 9 ? d - 9 : d;
+  }
+  return `${nine.slice(0, 6)}-${nine.slice(6)}${(10 - (sum % 10)) % 10}`;
+}
+
+const SUPPLIERS = [
+  { no: '11', name: 'Nordvik Kontorsmaterial AB', org: orgnr('556712340'), account: 6110, rate: 25, every: 1, net: [96000, 148000] },
+  { no: '12', name: 'Bergström IT-drift AB', org: orgnr('559023411'), account: 6540, rate: 25, every: 1, net: [399200, 399200] },
+  { no: '13', name: 'Fjällhyra Fastigheter AB', org: orgnr('556981127'), account: 5010, rate: 25, every: 3, net: [2880000, 2880000] },
+  { no: '14', name: 'Ljungby Telekom AB', org: orgnr('556640218'), account: 6212, rate: 25, every: 1, net: [55900, 71200] },
+  { no: '15', name: 'Kustväg Transport AB', org: orgnr('559187602'), account: 0, rate: 0, every: 2, net: [180000, 260000] },
+  { no: '16', name: 'Hallands Revision KB', org: orgnr('969775103'), account: 6530, rate: 25, every: 12, net: [1850000, 1850000] },
+  { no: '17', name: 'Cloudnest Ltd', org: null, account: 6540, rate: 0, every: 1, net: [42000, 42000] },
+] as const;
+
+export function demoLedgerHistory(today = new Date()): HistoryInvoice[] {
+  const out: HistoryInvoice[] = [];
+  let n = 4000;
+  for (let m = 23; m >= 1; m--) {
+    const d = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - m, 5));
+    for (const s of SUPPLIERS) {
+      if (m % s.every !== 0) continue;
+      const net = s.net[0] + ((m * 7919) % (s.net[1] - s.net[0] + 1));
+      // Transporterna är bokförda på olika konton och med olika moms: där lärs inget.
+      const account = s.account || (m % 4 === 0 ? 5611 : 5800);
+      const rate = s.account ? s.rate : m % 4 === 0 ? 25 : 6;
+      const vat = Math.round((net * rate) / 100);
+      out.push({
+        externalId: String(n++), supplierNo: s.no, supplierOrgnr: s.org, supplierName: s.name, date: d.toISOString().slice(0, 10),
+        currency: s.org ? 'SEK' : 'EUR', totalOre: net + vat, vatOre: vat,
+        rows: [{ account, debitOre: net, creditOre: 0 }, ...(vat ? [{ account: 2641, debitOre: vat, creditOre: 0 }] : []), { account: 2440, debitOre: 0, creditOre: net + vat }],
+      });
+    }
+  }
+  return out;
+}

@@ -16,6 +16,7 @@ import { inbox, inboundAddress, newInboundAddress, receiveEmail } from '../servi
 import { ERROR_KINDS, outcomeReport, reportAutoError } from '../services/report.js';
 import { approveBankRule, bankOverview, decideBankTransaction, importStatement, matchCandidates, pauseBankRule, proposeBankRule } from '../services/bank.js';
 import { approveRuleVersion, bookedWithAccount, createSupplier, proposeRuleVersion, SOLO_MIN_HISTORY } from '../services/rules.js';
+import { approveLearnedRules, historyStatus, startHistoryImport } from '../services/history.js';
 import type { DocumentStore } from '../storage/documents.js';
 import type { ExtractionWorker } from '../extraction/worker.js';
 
@@ -647,6 +648,28 @@ export function buildApp(deps: AppDeps) {
        ORDER BY d.received_at DESC LIMIT 200`)).rows.map((x) => ({ ...x, total_ore: x.total_ore == null ? null : Number(x.total_ore) })) }));
   });
 
+  // Historiken i huvudboken: läs hur leverantörerna bokförts och föreslå regler.
+  app.get('/clients/:clientId/history', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    return historyStatus(db, a.clientId);
+  });
+
+  app.post('/clients/:clientId/history/import', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    const connected = await withClients(db, [a.clientId], async (tx) => (await tx.query('SELECT 1 FROM ledger_connections WHERE client_id = $1', [a.clientId])).rowCount);
+    if (!connected && !deps.devAuth) throw new NotAllowedError('Koppla Fortnox först');
+    const { importId } = await startHistoryImport(db, deps.ledgerFor(a.clientId), a.u, a.clientId);
+    return reply.code(202).send({ importId });
+  });
+
+  app.post('/clients/:clientId/history/approve', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    return approveLearnedRules(db, a.u, a.clientId);
+  });
+
   // Leverantörer med regelversioner. Versioner som väntar på godkännande syns för alla utom den som föreslog.
   app.get('/clients/:clientId/suppliers', async (req, reply) => {
     const a = await forClient(req, reply);
@@ -654,7 +677,8 @@ export function buildApp(deps: AppDeps) {
     return withClients(db, [a.clientId], async (tx) => {
       const sup = (await tx.query(`
         SELECT s.id, s.orgnr, s.name, s.bankgiro, s.bank_details_verified_at,
-               (SELECT count(*) FROM invoices i WHERE i.supplier_id = s.id AND i.status = 'booked')::int AS booked
+               (SELECT count(*) FROM invoices i WHERE i.supplier_id = s.id AND i.status = 'booked')::int AS booked,
+               (SELECT count(*) FROM ledger_history h WHERE h.supplier_id = s.id)::int AS in_ledger
         FROM suppliers s ORDER BY s.name`)).rows;
       const versions = (await tx.query(`
         SELECT v.id, r.supplier_id, v.version, v.account, v.vat_rate, v.limit_ore, v.mode, v.created_at, v.approved_at,

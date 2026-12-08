@@ -1,3 +1,4 @@
+import type { HistoryInvoice } from '../domain/history.js';
 import type { VoucherLine } from '../domain/types.js';
 import {
   LedgerRejected,
@@ -22,6 +23,12 @@ function rows(lines: VoucherLine[]) {
 }
 
 interface FxSupplier { SupplierNumber: string; OrganisationNumber?: string; Name?: string }
+interface FxRow { Account?: number | string; Debit?: number | string; Credit?: number | string }
+interface FxHistoryInvoice {
+  GivenNumber: string | number; SupplierNumber: string | number; SupplierName?: string; InvoiceDate?: string;
+  Currency?: string; Total?: number | string; VAT?: number | string; Booked?: boolean; Cancelled?: boolean; Credit?: boolean;
+  SupplierInvoiceRows?: FxRow[];
+}
 interface FxSupplierInvoice {
   GivenNumber: string | number;
   SupplierNumber: string;
@@ -204,6 +211,43 @@ export class FortnoxLedger implements LedgerPort {
         VoucherFileConnection: { FileId: up.File.Id, VoucherNumber: ref.number, VoucherSeries: ref.series, VoucherYear: ref.year },
       });
     }
+  }
+
+  async supplierInvoiceHistory(fromDate: string, onProgress?: (n: number) => void): Promise<HistoryInvoice[]> {
+    // Leverantörernas org.nr: fakturan har bara leverantörsnumret.
+    const sup = new Map<string, FxSupplier>();
+    for (let page = 1; page < 200; page++) {
+      const r = await this.http.get<{ Suppliers?: FxSupplier[]; MetaInformation?: { '@TotalPages'?: number } }>(`${PATHS.suppliers}?limit=500&page=${page}`);
+      for (const x of r.Suppliers ?? []) sup.set(String(x.SupplierNumber), x);
+      if (page >= Number(r.MetaInformation?.['@TotalPages'] ?? 1)) break;
+    }
+    const list: FxHistoryInvoice[] = [];
+    for (let page = 1; page < 200; page++) {
+      const q = new URLSearchParams({ fromdate: fromDate, limit: '500', page: String(page) });
+      const r = await this.http.get<{ SupplierInvoices?: FxHistoryInvoice[]; MetaInformation?: { '@TotalPages'?: number } }>(`${PATHS.supplierInvoices}?${q}`);
+      list.push(...(r.SupplierInvoices ?? []).filter((x) => x.Booked && !x.Cancelled));
+      if (page >= Number(r.MetaInformation?.['@TotalPages'] ?? 1)) break;
+    }
+    const out: HistoryInvoice[] = [];
+    for (const item of list) {
+      // Listan har inte alltid raderna med. Då hämtas fakturan.
+      const full = item.SupplierInvoiceRows?.length ? item
+        : (await this.http.get<{ SupplierInvoice: FxHistoryInvoice }>(PATHS.supplierInvoice(String(item.GivenNumber)))).SupplierInvoice;
+      const s = sup.get(String(item.SupplierNumber));
+      out.push({
+        externalId: String(item.GivenNumber),
+        supplierNo: String(item.SupplierNumber),
+        supplierOrgnr: s?.OrganisationNumber || null,
+        supplierName: s?.Name || item.SupplierName || `Leverantör ${item.SupplierNumber}`,
+        date: String(full.InvoiceDate ?? item.InvoiceDate ?? fromDate),
+        currency: String(full.Currency ?? 'SEK'),
+        totalOre: full.Credit ? -Math.abs(ore(full.Total ?? 0)) : ore(full.Total ?? 0),
+        vatOre: Math.abs(ore(full.VAT ?? 0)),
+        rows: (full.SupplierInvoiceRows ?? []).map((r) => ({ account: Number(r.Account), debitOre: ore(r.Debit ?? 0), creditOre: ore(r.Credit ?? 0) })),
+      });
+      onProgress?.(out.length);
+    }
+    return out;
   }
 
   async lockedThrough(): Promise<string | null> {

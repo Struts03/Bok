@@ -1,4 +1,5 @@
 import type { Ore } from '../domain/money.js';
+import type { HistoryInvoice } from '../domain/history.js';
 import type { VoucherLine } from '../domain/types.js';
 
 /**
@@ -90,4 +91,9 @@ export interface LedgerPort {
   attachFile(ref: LedgerRef, file: FileToAttach): Promise<void>;
   /** Sista låsta datum (inklusive), eller null om inget är låst. */
   lockedThrough(): Promise<string | null>;
+  /**
+   * Bokförda leverantörsfakturor från och med datumet, med konteringsrader. Används bara för
+   * att lära Bok hur leverantörerna brukar bokföras. Valfri: en huvudbok utan historik saknar den.
+   */
+  supplierInvoiceHistory?(fromDate: string, onProgress?: (n: number) => void): Promise<HistoryInvoice[]>;
 }

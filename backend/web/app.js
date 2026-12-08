@@ -17,7 +17,8 @@ const when = (t) => (t ? new Date(t).toLocaleString('sv-SE', { dateStyle: 'short
 async function api(method, url, body) {
   const r = await fetch(url, {
     method, credentials: 'same-origin',
-    headers: { 'content-type': 'application/json', 'x-bok': '1' },
+    // Utan innehåll ingen content-type: servern nekar en tom JSON-kropp.
+    headers: body === undefined ? { 'x-bok': '1' } : { 'content-type': 'application/json', 'x-bok': '1' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const j = await r.json().catch(() => ({}));
@@ -470,10 +471,16 @@ function actionsFor(reasons, inv, clientId) {
 async function viewDocuments(clientId) {
   const c = client(clientId);
   if (!c) throw new Error('Klienten finns inte eller du saknar behörighet');
-  const [d, mail] = await Promise.all([api('GET', `/clients/${clientId}/documents`), api('GET', `/clients/${clientId}/inbox`)]);
+  const [d, mail, hs] = await Promise.all([api('GET', `/clients/${clientId}/documents`), api('GET', `/clients/${clientId}/inbox`), api('GET', `/clients/${clientId}/history`).catch(() => null)]);
+  // Nästa steg efter kopplingen: lär av historiken, och godkänn det som lärts.
+  const next = !c.ledger_connected || !hs ? null
+    : !hs.last ? ['Lär Bok av bokföringen i Fortnox', 'Bok läser hur leverantörerna har bokförts de senaste två åren och föreslår regler. Sedan bokförs återkommande fakturor automatiskt.', 'Läs historiken']
+    : hs.pendingLearned ? [`${hs.pendingLearned} regler väntar på dig`, 'Bok har lärt sig konto och moms för leverantörerna ur historiken. Godkänn dem så bokförs nya fakturor automatiskt.', 'Visa reglerna']
+    : null;
   shell(h`<div class="fadein">
     <div class="top"><div><h1>${c.name}</h1><div class="sub">Org.nr ${c.orgnr} · ${c.ledger_connected ? 'Kopplad till Fortnox' : 'Inte kopplad till Fortnox'}</div></div>
       <div class="tools">${!c.ledger_connected ? h`<a class="btn" href="/oauth/fortnox/start?clientId=${clientId}">Koppla Fortnox</a>` : ''}<a class="btn" href="#/k/${clientId}/leverantorer">Leverantörer och regler</a><a class="btn" href="#/k/${clientId}/kunder">Kundens användare</a></div></div>
+    ${next ? h`<div class="card nextstep"><div><b>${next[0]}</b><div class="small mut">${next[1]}</div></div><a class="btn pri" href="#/k/${clientId}/leverantorer">${next[2]}</a></div>` : ''}
     <label class="drop" id="drop"><span class="big">+</span><b>Släpp fakturor och kvitton var som helst i fönstret</b><span class="small mut">Eller klicka för att välja. PDF eller bild. Allt tolkas direkt, och det som är säkert bokförs.</span>
       <input type="file" id="file" multiple accept="application/pdf,image/*" hidden></label>
     ${mail.address ? h`<p class="small mut mailrow">Eller mejla och vidarebefordra till ${addr(mail.address)}</p>` : ''}
@@ -547,9 +554,32 @@ async function viewDocument(clientId, id) {
 }
 
 /* ---------- Leverantörer och regler ---------- */
+/** Kortet där Bok lär sig av bokföringen i Fortnox. */
+function historyCard(clientId, c, hs) {
+  if (!c?.ledger_connected) return h`<div class="card stack3"><b>Lär av bokföringen i Fortnox</b><span class="small mut">Koppla Fortnox först. Då kan Bok läsa hur leverantörerna har bokförts och ta över bokföringen direkt.</span></div>`;
+  const L = hs.last;
+  const sum = L?.summary;
+  const limitKr = hs.autoLimitOre / 100;
+  const limitNote = hs.pendingLearned || sum?.proposed
+    ? h`<div class="small mut">Bolagets gräns för automatik är ${krShort.format(limitKr)} kr. Allt över gränsen granskas. <a href="#/k/${clientId}/installningar">Ändra under Inställningar</a>.</div>` : '';
+  if (!L) return h`<div class="card stack3"><b>Lär av bokföringen i Fortnox</b>
+    <span class="small mut">Bok läser leverantörsfakturorna från de senaste 24 månaderna och ser hur varje leverantör har bokförts. Där det är entydigt föreslås en regel med konto, moms och beloppsgräns. Inget bokförs, och inget ändras i Fortnox.</span>
+    <div><button class="btn pri" data-act="hist-import">Läs historiken</button></div></div>`;
+  if (L.status === 'running') return h`<div class="card stack3"><b>Läser historiken från Fortnox</b>
+    <span class="small mut"><span class="live"><i></i></span> ${L.progress ? `${L.progress} fakturor lästa hittills.` : 'Hämtar leverantörer och fakturor.'} Fortnox tillåter 25 anrop per 5 sekunder, så det tar en stund. Du kan lämna sidan.</span></div>`;
+  if (L.status === 'failed') return h`<div class="card stack3"><b>Det gick inte att läsa historiken</b><span class="small err">${L.error || 'Okänt fel'}</span>
+    <div><button class="btn" data-act="hist-import">Försök igen</button></div></div>`;
+  return h`<div class="card stack3"><b>Lärt av bokföringen i Fortnox</b>
+    <span>${sum.invoices} fakturor från ${sum.suppliers} leverantörer sedan ${L.from_date}. ${sum.proposed ? `${sum.proposed} regler föreslagna.` : 'Inga nya regler.'}${sum.alreadyHadRule ? ` ${sum.alreadyHadRule} leverantörer hade redan regel.` : ''}</span>
+    ${hs.pendingLearned ? h`<span class="small mut">Varje regel bygger på minst tre fakturor på samma konto och moms. Godkänner du dem bokförs nya fakturor från leverantörerna automatiskt, så länge alla kontroller går igenom.</span>` : ''}
+    ${limitNote}
+    ${sum.notLearned?.length ? h`<details class="small"><summary>${sum.notLearned.length} leverantörer fick ingen regel</summary><ul>${sum.notLearned.map((x) => h`<li>${x.name} <span class="mut">(${x.invoices} st): ${x.why}</span></li>`)}</ul></details>` : ''}
+    <div class="acts">${hs.pendingLearned ? h`<button class="btn pri" data-act="hist-approve">Godkänn ${hs.pendingLearned} regler som automatiska</button>` : ''}<button class="btn ghost" data-act="hist-import">Läs igen</button></div></div>`;
+}
+
 async function viewSuppliers(clientId) {
   const c = client(clientId);
-  const s = await api('GET', `/clients/${clientId}/suppliers`);
+  const [s, hs] = await Promise.all([api('GET', `/clients/${clientId}/suppliers`), api('GET', `/clients/${clientId}/history`)]);
   const me = S.me.id;
   // Egen regel: i ensamläge får man godkänna den när historiken räcker, annars aldrig.
   const ownBlock = (x) => !s.soloMode
@@ -559,6 +589,7 @@ async function viewSuppliers(clientId) {
   shell(h`<div class="fadein">
     <div class="top"><div><h1>Leverantörer och regler</h1><div class="sub">${c?.name} · ${s.soloMode ? `Ensamläge: din egen regel kan bli automatisk när ${s.soloMinHistory} underlag bokförts på samma konto` : 'En regel blir automatisk först när en kollega godkänt den'}</div></div>
       <div class="tools"><button class="btn" data-act="new-sup">Ny leverantör</button></div></div>
+    ${historyCard(clientId, c, hs)}
     ${s.items.length ? h`<div class="card scroll" style="padding:4px 8px"><table class="stack"><thead><tr><th>Leverantör</th><th>Bankgiro</th><th>Regel</th><th>Läge</th><th class="num">Bokförda</th><th></th></tr></thead>
       <tbody>${s.items.map((x) => {
         const v = x.versions.find((y) => y.mode !== 'auto' || y.approved_at);
@@ -567,7 +598,7 @@ async function viewSuppliers(clientId) {
           <td data-l="Bankgiro">${x.bankgiro || '–'}${x.bank_details_verified_at ? h`<div class="small mut">kontrollerat</div>` : ''}</td>
           <td data-l="Regel">${v ? h`Konto ${v.account}, moms ${String(v.vat_rate).replace('.', ',')} %${v.limit_ore ? h`<div class="small mut">högst ${money(v.limit_ore)}</div>` : ''}<div class="small mut">v${v.version} av ${v.proposed_by_name}${v.approved_by_name ? `, godkänd av ${v.approved_by_name}` : ''}</div>` : h`<span class="mut">Ingen regel</span>`}</td>
           <td data-l="Läge">${v ? chip([MODE[v.mode], v.mode === 'auto' ? 'ok' : v.mode === 'paused' ? 'mut' : 'review']) : ''}</td>
-          <td data-l="Bokförda" class="num">${x.booked}</td>
+          <td data-l="Bokförda" class="num">${x.booked}${x.in_ledger ? h`<div class="small mut">${x.in_ledger} i Fortnox</div>` : ''}</td>
           <td data-l=""><div class="acts" style="justify-content:flex-end">
             ${pending ? h`<button class="btn" data-act="approve-rule" data-id="${v.id}" ${v.proposed_by === me && ownBlock(x) ? h`disabled title="${ownBlock(x)}"` : ''}>Godkänn som automatisk</button>
               ${v.proposed_by === me && s.soloMode ? h`<span class="small mut">${x.history} av ${s.soloMinHistory}</span>` : ''}` : ''}
@@ -593,6 +624,22 @@ async function viewSuppliers(clientId) {
     if (!r) return;
     try { await api('POST', `/clients/${clientId}/rule-versions/${b.dataset.id}/approve`, { mode: 'auto' }); toast('Regeln är automatisk.'); route(); } catch (e) { fail(e); }
   }));
+  document.querySelectorAll('[data-act=hist-import]').forEach((b) => (b.onclick = async () => {
+    b.disabled = true;
+    try { await api('POST', `/clients/${clientId}/history/import`, {}); route(); } catch (e) { fail(e); b.disabled = false; }
+  }));
+  const ha = $('[data-act=hist-approve]');
+  if (ha) ha.onclick = async () => {
+    const r = await ask({ title: `Godkänn ${hs.pendingLearned} regler som automatiska`, text: 'Fakturor från leverantörerna bokförs då utan granskning, med kontot och momsen från historiken. Allt som avviker granskas ändå: ny bankgiro, annan moms, ovanligt belopp eller över gränsen.', ok: 'Godkänn alla' });
+    if (!r) return;
+    try {
+      const x = await api('POST', `/clients/${clientId}/history/approve`, {});
+      toast(x.failed ? `${x.approved} regler automatiska. ${x.failed} gick inte: ${x.reasons[0]}` : `${x.approved} regler är automatiska.`);
+      route();
+    } catch (e) { fail(e); }
+  };
+  // Medan historiken läses: titta igen om en stund, så länge sidan visas.
+  if (hs.last?.status === 'running') setTimeout(() => { if (location.hash === `#/k/${clientId}/leverantorer`) route(); }, 2500);
   $('[data-act=new-sup]').onclick = async () => {
     const r = await ask({ title: 'Ny leverantör', ok: 'Lägg upp', fields: [{ name: 'name', label: 'Namn', required: true }, { name: 'orgnr', label: 'Org.nr', required: true }, { name: 'bankgiro', label: 'Bankgiro' }] });
     if (!r) return;

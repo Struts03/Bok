@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { clientIdsForUser, customerClientIds, withClients, type Db } from '../db/pool.js';
+import { audit, clientIdsForUser, customerClientIds, withClients, type Db } from '../db/pool.js';
 import type { TokenCipher } from '../fortnox/crypto.js';
 import type { FortnoxOAuth } from '../fortnox/oauth.js';
 import { saveConnection } from '../fortnox/tokens.js';
@@ -71,6 +71,8 @@ export function verifyState(secret: string, state: string): { c: string; u: stri
   return d;
 }
 
+const esc = (v: string) => v.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
 export function buildApp(deps: AppDeps) {
   const app = Fastify({ logger: false, bodyLimit: 25 * 1024 * 1024 });
   const { db } = deps;
@@ -81,7 +83,7 @@ export function buildApp(deps: AppDeps) {
     if (err instanceof NotAllowedError) return reply.code(422).send({ error: err.message });
     const status = (err as { statusCode?: number }).statusCode;
     if (status && status < 500) return reply.code(status).send({ error: (err as Error).message });
-    app.log.error(err);
+    console.error(`${new Date().toISOString()} ${_req.method} ${_req.url.split('?')[0]}:`, err);
     return reply.code(500).send({ error: 'Internt fel' });
   });
 
@@ -683,18 +685,33 @@ export function buildApp(deps: AppDeps) {
   });
 
   app.get('/oauth/fortnox/callback', async (req, reply) => {
-    if (!deps.oauth || !deps.cipher) return reply.code(503).send({ error: 'Fortnox är inte konfigurerat' });
-    const q = z.object({ code: z.string().optional(), state: z.string(), error: z.string().optional() }).parse(req.query);
-    const st = verifyState(deps.stateSecret, q.state);
-    if (!st) return reply.code(400).send({ error: 'Ogiltigt eller utgånget state' });
-    if (q.error || !q.code) return reply.code(400).send({ error: `Fortnox nekade kopplingen: ${q.error ?? 'kod saknas'}` });
-    const tokens = await deps.oauth.exchangeCode(q.code, q.state);
-    await saveConnection(db, deps.cipher, st.c, tokens);
-    await withClients(db, [st.c], (tx) =>
-      tx.query("INSERT INTO audit_events (client_id, actor, entity, entity_id, action, data) VALUES ($1,$2,'ledger_connection',$1,'connected',$3)",
-        [st.c, st.u, JSON.stringify({ scopes: tokens.scope })]),
-    );
-    return { ok: true, clientId: st.c };
+    // Sidan öppnas i webbläsaren efter Fortnox inloggning: svara med en läsbar sida, inte JSON.
+    const page = (status: number, title: string, text: string, back = '/') =>
+      reply.code(status).type('text/html; charset=utf-8').send(
+        `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${esc(title)}</title>` +
+        `<body style="font:16px system-ui;background:#FAF9F7;color:#141414;display:grid;place-items:center;min-height:90vh">` +
+        `<div style="max-width:520px;background:#fff;border:1px solid #ECEAE6;border-radius:14px;padding:28px">` +
+        `<h1 style="font-size:20px;margin:0 0 10px">${esc(title)}</h1><p style="color:#555;line-height:1.5">${esc(text)}</p>` +
+        `<a href="${esc(back)}" style="display:inline-block;margin-top:8px;background:#141414;color:#fff;border-radius:999px;padding:9px 18px;text-decoration:none">Tillbaka till Bok</a></div>`,
+      );
+    if (!deps.oauth || !deps.cipher) return page(503, 'Fortnox är inte inställt', 'Kör bok fortnox på servern och försök igen.');
+    const q = z.object({ code: z.string().optional(), state: z.string().optional(), error: z.string().optional(), error_description: z.string().optional() }).parse(req.query);
+    const st = q.state ? verifyState(deps.stateSecret, q.state) : null;
+    if (!st) return page(400, 'Länken har gått ut', 'Gå tillbaka till Bok och klicka Koppla Fortnox igen.');
+    const back = `/#/k/${st.c}/underlag`;
+    if (q.error || !q.code) return page(400, 'Fortnox nekade kopplingen', q.error_description ?? q.error ?? 'Ingen kod kom tillbaka från Fortnox.', back);
+    try {
+      const tokens = await deps.oauth.exchangeCode(q.code, q.state!);
+      await saveConnection(db, deps.cipher, st.c, tokens);
+      await withClients(db, [st.c], async (tx) => {
+        const who = (await tx.query('SELECT name FROM users WHERE id = $1', [st.u])).rows[0]?.name ?? st.u;
+        await audit(tx, { clientId: st.c, actor: who, entity: 'ledger_connection', entityId: st.c, action: 'connected', data: { scopes: tokens.scope } });
+      });
+    } catch (e) {
+      console.error(`${new Date().toISOString()} Fortnox-koppling misslyckades:`, e);
+      return page(502, 'Kopplingen till Fortnox misslyckades', (e as Error).message, back);
+    }
+    return reply.redirect(back);
   });
 
   return app;

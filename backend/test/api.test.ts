@@ -95,3 +95,31 @@ describe('API', () => {
     expect(body).toBeTruthy();
   });
 });
+
+describe('Fortnox callback', () => {
+  async function callback(fetchImpl: typeof fetch) {
+    const { FortnoxOAuth } = await import('../src/fortnox/oauth.js');
+    const { TokenCipher } = await import('../src/fortnox/crypto.js');
+    const oauth = new FortnoxOAuth({ clientId: 'c', clientSecret: 's', redirectUri: 'https://bok/cb', pkceSecret: 'k' }, fetchImpl);
+    const a = buildApp({ devAuth: true, db, store: await tempStore(), ledgerFor: () => ledger, stateSecret: 'test-secret', oauth, cipher: new TokenCipher(Buffer.alloc(32, 7).toString('base64')) });
+    const state = signState('test-secret', { c: IDS.alfa, u: IDS.erik });
+    return a.inject({ method: 'GET', url: `/oauth/fortnox/callback?code=abc&state=${encodeURIComponent(state)}` });
+  }
+  const res = (status: number, body: unknown) => (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch;
+
+  it('visar Fortnox besked på en läsbar sida när koden inte går att byta', async () => {
+    const r = await callback(res(400, { error: 'invalid_grant', error_description: 'Code has expired' }));
+    expect(r.statusCode).toBe(502);
+    expect(r.headers['content-type']).toContain('text/html');
+    expect(r.body).toContain('invalid_grant: Code has expired');
+    expect(r.body).toContain(`/#/k/${IDS.alfa}/underlag`);
+  });
+
+  it('sparar kopplingen och skickar tillbaka till bolaget', async () => {
+    const r = await callback(res(200, { access_token: 'a', refresh_token: 'r', expires_in: 3600, scope: 'bookkeeping' }));
+    expect(r.statusCode).toBe(302);
+    expect(r.headers.location).toBe(`/#/k/${IDS.alfa}/underlag`);
+    const n = (await owner.query('SELECT count(*)::int AS n FROM ledger_connections WHERE client_id = $1', [IDS.alfa])).rows[0].n;
+    expect(n).toBe(1);
+  });
+});

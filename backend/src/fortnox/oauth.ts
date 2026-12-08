@@ -66,8 +66,14 @@ export class FortnoxOAuth {
       body: new URLSearchParams(params).toString(),
       signal: AbortSignal.timeout(FORTNOX.requestTimeoutMs),
     });
-    const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-    if (!res.ok) throw new Error(`Fortnox token-fel ${res.status}: ${String(body.error_description ?? body.error ?? 'okänt')}`);
+    const text = await res.text();
+    let body: Record<string, unknown> = {};
+    try { body = JSON.parse(text); } catch { /* inte JSON */ }
+    if (!res.ok) {
+      const why = [body.error, body.error_description, (body.ErrorInformation as { message?: string } | undefined)?.message].filter(Boolean).join(': ');
+      throw new Error(`Fortnox svarade ${res.status} när koden byttes mot token: ${why || text.slice(0, 200) || 'inget besked'}`);
+    }
+    if (!body.access_token || !body.refresh_token) throw new Error(`Fortnox gav ingen token (fick: ${Object.keys(body).join(', ') || 'tomt svar'})`);
     const expiresIn = Number(body.expires_in ?? 3600);
     return {
       accessToken: String(body.access_token),

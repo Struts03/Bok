@@ -70,7 +70,9 @@ case "${1:-hjälp}" in
     dc up -d app
     ;;
   uppdatera)
-    git -C /opt/bok pull --ff-only
+    # Koden ska gå att läsa för appen i containern (som inte kör som root).
+    (umask 022; git -C /opt/bok pull --ff-only)
+    chmod -R a+rX /opt/bok/backend/src /opt/bok/backend/web
     dc up -d --build
     ;;
   *)

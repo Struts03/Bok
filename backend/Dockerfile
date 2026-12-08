@@ -12,7 +12,8 @@ COPY tsconfig.json ./
 COPY src ./src
 COPY web ./web
 # Originalen sparas här. Montera en beständig volym, annars försvinner de vid omstart.
-RUN mkdir -p /data/documents && chown -R node:node /data
+# Koden läsbar för node även om filerna checkades ut med snäva rättigheter.
+RUN chmod -R a+rX /app/src /app/web /app/tsconfig.json /app/package.json && mkdir -p /data/documents && chown -R node:node /data
 ENV DOCUMENT_DIR=/data/documents PORT=3000
 USER node
 EXPOSE 3000

@@ -13,7 +13,8 @@ export const FORTNOX = {
   authorizeUrl: 'https://apps.fortnox.se/oauth-v1/auth',
   tokenUrl: 'https://apps.fortnox.se/oauth-v1/token',
   // Scopenamnen enligt Fortnox scope-tabell. settings täcker låst period och betalsätt.
-  scopes: ['bookkeeping', 'supplierinvoice', 'supplier', 'payment', 'inbox', 'connectfile', 'settings', 'companyinformation'],
+  // invoice: kundfakturorna läses (obetalda och nyss betalda). Inget skrivs.
+  scopes: ['bookkeeping', 'supplierinvoice', 'supplier', 'payment', 'inbox', 'connectfile', 'settings', 'companyinformation', 'invoice'],
   // Enligt guiden: 300 anrop per minut per client id och bolag, glidande fönster på 5 s.
 
   rateLimit: { requests: 25, perMs: 5000 },
@@ -43,6 +44,8 @@ export const PATHS = {
   supplierInvoicePayment: (no: string) => `/supplierinvoicepayments/${encodeURIComponent(no)}`,
   supplierInvoicePaymentBookkeep: (no: string) => `/supplierinvoicepayments/${encodeURIComponent(no)}/bookkeep`,
   modesOfPayments: '/modesofpayments',
+  // Kundfakturor. filter=unpaid ger obetalda (även förfallna), filter=fullypaid helt betalda.
+  invoices: '/invoices',
 } as const;
 
 /**

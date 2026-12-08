@@ -9,6 +9,7 @@ import type { InvoiceFacts } from '../src/domain/types.js';
 import {
   LedgerRejected,
   LedgerUncertain,
+  type CustomerInvoice,
   type FileToAttach,
   type LedgerPort,
   type LedgerRef,
@@ -175,6 +176,11 @@ export class FakeLedger implements LedgerPort {
   ledgerRows: Array<{ account: number; debitOre: number; creditOre: number; date: string }> = [];
   async periodRows(from: string, to: string) {
     return this.ledgerRows.filter((r) => r.date >= from && r.date <= to).map(({ date: _d, ...r }) => r);
+  }
+  /** Kundfakturor: obetalda och betalda. */
+  customers: { unpaid: CustomerInvoice[]; paid: CustomerInvoice[] } = { unpaid: [], paid: [] };
+  async customerInvoices(paidSince: string) {
+    return { unpaid: this.customers.unpaid, paid: this.customers.paid.filter((x) => x.date >= paidSince) };
   }
   /** Verifikationer (t.ex. kortköp) som bokförts innan Bok kopplades in. */
   voucherHist: HistoryVoucher[] = [];

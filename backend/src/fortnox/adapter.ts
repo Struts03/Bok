@@ -7,6 +7,7 @@ import {
   type LedgerRef,
   type SupplierInvoicePayload,
   type SupplierPaymentPayload,
+  type CustomerInvoice,
   type SupplierRef,
   type VoucherPayload,
 } from '../ledger/port.js';
@@ -24,6 +25,7 @@ function rows(lines: VoucherLine[]) {
 
 interface FxSupplier { SupplierNumber: string; OrganisationNumber?: string; Name?: string }
 interface FxRow { Account?: number | string; Debit?: number | string; Credit?: number | string; Removed?: boolean }
+interface FxInvoice { DocumentNumber: string | number; CustomerName?: string; InvoiceDate?: string; DueDate?: string; Currency?: string; Total?: number | string; Balance?: number | string; Sent?: boolean; Cancelled?: boolean; FinalPayDate?: string | null }
 interface FxVoucherItem { VoucherSeries: string; VoucherNumber: number | string; Year: number | string; Description?: string; TransactionDate?: string; ReferenceType?: string; VoucherRows?: FxRow[] }
 interface FxHistoryInvoice {
   GivenNumber: string | number; SupplierNumber: string | number; SupplierName?: string; InvoiceDate?: string;
@@ -292,6 +294,26 @@ export class FortnoxLedger implements LedgerPort {
 
   async periodRows(from: string, to: string, onProgress?: (n: number) => void) {
     return (await this.vouchersBetween(from, to, () => false, onProgress)).flatMap((v) => v.rows);
+  }
+
+  async customerInvoices(paidSince: string) {
+    const list = async (q: Record<string, string>, maxPages: number) => {
+      const out: FxInvoice[] = [];
+      for (let page = 1; page <= maxPages; page++) {
+        const r = await this.http.get<{ Invoices?: FxInvoice[]; MetaInformation?: { '@TotalPages'?: number } }>(`${PATHS.invoices}?${new URLSearchParams({ ...q, limit: '500', page: String(page) })}`);
+        out.push(...(r.Invoices ?? []).filter((x) => !x.Cancelled));
+        if (page >= Number(r.MetaInformation?.['@TotalPages'] ?? 1)) break;
+      }
+      return out;
+    };
+    const map = (x: FxInvoice): CustomerInvoice => ({
+      number: String(x.DocumentNumber), customer: x.CustomerName ?? '', date: String(x.InvoiceDate ?? ''), dueDate: String(x.DueDate ?? x.InvoiceDate ?? ''),
+      currency: x.Currency ?? 'SEK', totalOre: ore(x.Total ?? 0), balanceOre: ore(x.Balance ?? 0), sent: !!x.Sent, paidDate: x.FinalPayDate || null,
+    });
+    const unpaid = (await list({ filter: 'unpaid' }, 20)).map(map);
+    // Betalda: fakturadatum sedan paidSince räcker för betaltiden. Max 1000 st.
+    const paid = (await list({ filter: 'fullypaid', fromdate: paidSince }, 2)).map(map);
+    return { unpaid, paid };
   }
 
   async lockedThrough(): Promise<string | null> {

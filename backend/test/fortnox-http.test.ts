@@ -148,7 +148,7 @@ describe('FortnoxOAuth', () => {
       return json(200, { access_token: 'a', refresh_token: 'r', expires_in: 3600, scope: 'bookkeeping' });
     }) as typeof fetch);
     const u = new URL(oauth.authorizeUrl('state-1'));
-    expect(u.searchParams.get('scope')).toBe('bookkeeping supplierinvoice supplier payment inbox connectfile settings companyinformation');
+    expect(u.searchParams.get('scope')).toBe('bookkeeping supplierinvoice supplier payment inbox connectfile settings companyinformation invoice');
     expect(u.searchParams.get('code_challenge_method')).toBe('S256');
     expect(u.searchParams.get('account_type')).toBeNull();
     await oauth.exchangeCode('kod', 'state-1');

@@ -18,6 +18,7 @@ import { approveBankRule, bankOverview, decideBankTransaction, importStatement, 
 import { approveRuleVersion, bookedWithAccount, createSupplier, proposeRuleVersion, SOLO_MIN_HISTORY } from '../services/rules.js';
 import { approveLearnedRules, historyStatus, startHistoryImport } from '../services/history.js';
 import { computeVat, vatOverview, vatPeriodDetail } from '../services/vat.js';
+import { receivables } from '../services/receivables.js';
 import type { DocumentStore } from '../storage/documents.js';
 import type { ExtractionWorker } from '../extraction/worker.js';
 
@@ -691,6 +692,13 @@ export function buildApp(deps: AppDeps) {
     const a = await forClient(req, reply);
     if (!a) return;
     return computeVat(db, deps.ledgerFor(a.clientId), a.u, a.clientId, periodStart(req));
+  });
+
+  // Kundfakturor från huvudboken: obetalda, förfallna och betaltider. ?fresh=1 läser om direkt.
+  app.get('/clients/:clientId/customer-invoices', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    return receivables(db, deps.ledgerFor(a.clientId), a.clientId, { fresh: (req.query as { fresh?: string }).fresh === '1' });
   });
 
   // Leverantörer med regelversioner. Versioner som väntar på godkännande syns för alla utom den som föreslog.

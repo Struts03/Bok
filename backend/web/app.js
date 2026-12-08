@@ -141,6 +141,7 @@ async function route() {
     else if ((r = m(/^#\/k\/([\w-]+)\/bank$/))) await viewBank(r[1]);
     else if ((r = m(/^#\/k\/([\w-]+)\/utfall(?:\/(\d+))?$/))) await viewReport(r[1], Number(r[2] || 30));
     else if ((r = m(/^#\/k\/([\w-]+)\/moms(?:\/(\d{4}-\d{2}-\d{2}))?$/))) await viewVat(r[1], r[2]);
+    else if ((r = m(/^#\/k\/([\w-]+)\/kundfakturor$/))) await viewReceivables(r[1]);
     else await viewQueue();
   } catch (e) {
     if (e.message === 'Inte inloggad') return;
@@ -165,7 +166,7 @@ function shell(content, active = location.hash) {
       <div class="grp">Klienter</div>
       ${S.clients.map((c) => h`
         ${nl(`#/k/${c.id}/underlag`, c.name, c.open_invoices + c.open_documents ? h`<b>${c.open_invoices + c.open_documents}</b>` : '')}
-        ${active.startsWith(`#/k/${c.id}`) ? h`${nl(`#/k/${c.id}/bank`, h`<span class="mut" style="padding-left:10px">Bank</span>`, c.open_bank ? h`<b>${c.open_bank}</b>` : '')}${nl(`#/k/${c.id}/moms`, h`<span class="mut" style="padding-left:10px">Moms</span>`)}${nl(`#/k/${c.id}/utfall`, h`<span class="mut" style="padding-left:10px">Utfall</span>`)}${nl(`#/k/${c.id}/leverantorer`, h`<span class="mut" style="padding-left:10px">Leverantörer och regler</span>`)}${nl(`#/k/${c.id}/kunder`, h`<span class="mut" style="padding-left:10px">Kundens användare</span>`)}${nl(`#/k/${c.id}/installningar`, h`<span class="mut" style="padding-left:10px">Inställningar</span>`)}` : ''}`)}
+        ${active.startsWith(`#/k/${c.id}`) ? h`${nl(`#/k/${c.id}/bank`, h`<span class="mut" style="padding-left:10px">Bank</span>`, c.open_bank ? h`<b>${c.open_bank}</b>` : '')}${nl(`#/k/${c.id}/kundfakturor`, h`<span class="mut" style="padding-left:10px">Kundfakturor</span>`)}${nl(`#/k/${c.id}/moms`, h`<span class="mut" style="padding-left:10px">Moms</span>`)}${nl(`#/k/${c.id}/utfall`, h`<span class="mut" style="padding-left:10px">Utfall</span>`)}${nl(`#/k/${c.id}/leverantorer`, h`<span class="mut" style="padding-left:10px">Leverantörer och regler</span>`)}${nl(`#/k/${c.id}/kunder`, h`<span class="mut" style="padding-left:10px">Kundens användare</span>`)}${nl(`#/k/${c.id}/installningar`, h`<span class="mut" style="padding-left:10px">Inställningar</span>`)}` : ''}`)}
       <div class="who"><span class="who-name">${S.me.name}<br></span><button class="back" data-act="logout">Logga ut</button></div>
     </nav>
     <main id="main" tabindex="-1">${content}</main></div>`);
@@ -490,6 +491,8 @@ async function viewDocuments(clientId) {
   const c = client(clientId);
   if (!c) throw new Error('Klienten finns inte eller du saknar behörighet');
   const [d, mail, hs, vat] = await Promise.all([api('GET', `/clients/${clientId}/documents`), api('GET', `/clients/${clientId}/inbox`), api('GET', `/clients/${clientId}/history`).catch(() => null), api('GET', `/clients/${clientId}/vat`).catch(() => null)]);
+  // Kundfakturorna läses från Fortnox; startsidan väntar inte på dem.
+  const rcP = c.ledger_connected ? api('GET', `/clients/${clientId}/customer-invoices`).catch(() => null) : Promise.resolve(null);
   // Nästa steg efter kopplingen: lär av historiken, och godkänn det som lärts.
   const next = !c.ledger_connected || !hs ? null
     : !hs.last ? ['Lär Bok av bokföringen i Fortnox', 'Bok läser hur leverantörerna har bokförts de senaste två åren och föreslår regler. Sedan bokförs återkommande fakturor automatiskt.', 'Läs historiken']
@@ -502,6 +505,7 @@ async function viewDocuments(clientId) {
   shell(h`<div class="fadein">
     <div class="top"><div><h1>${c.name}</h1><div class="sub">Org.nr ${c.orgnr} · ${c.ledger_connected ? 'Kopplad till Fortnox' : 'Inte kopplad till Fortnox'}</div></div>
       <div class="tools">${!c.ledger_connected ? h`<a class="btn" href="/oauth/fortnox/start?clientId=${clientId}">Koppla Fortnox</a>` : ''}<a class="btn" href="#/k/${clientId}/leverantorer">Leverantörer och regler</a><a class="btn" href="#/k/${clientId}/kunder">Kundens användare</a></div></div>
+    <div id="rcnote"></div>
     ${[vatDue, next].filter(Boolean).map((x) => h`<div class="card nextstep"><div><b>${x[0]}</b><div class="small mut">${x[1]}</div></div><a class="btn pri" href="${x[3] || `#/k/${clientId}/leverantorer`}">${x[2]}</a></div>`)}
     <label class="drop" id="drop"><span class="big">+</span><b>Släpp fakturor och kvitton var som helst i fönstret</b><span class="small mut">Eller klicka för att välja. PDF eller bild. Allt tolkas direkt, och det som är säkert bokförs.</span>
       <input type="file" id="file" multiple accept="application/pdf,image/*" hidden></label>
@@ -517,6 +521,14 @@ async function viewDocuments(clientId) {
   document.querySelectorAll('tr[data-href]').forEach((tr) => (tr.onclick = () => go(tr.dataset.href)));
   $('#file').onchange = (e) => upload(clientId, [...e.target.files]);
   S.view = null;
+  rcP.then((r) => {
+    const el = $('#rcnote');
+    if (!el || !r?.available || !r.overdueCount) return;
+    const oldest = r.unpaid.find((x) => x.daysOverdue > 0);
+    el.outerHTML = String(h`<div class="card nextstep"><div><b>${plural(r.overdueCount, 'kundfaktura är förfallen', 'kundfakturor är förfallna')}, ${krShort.format(r.overdueOre / 100)} kr</b>
+      <div class="small mut">Äldsta: ${oldest.customer}, faktura ${oldest.number}, ${plural(oldest.daysOverdue, 'dag', 'dagar')} sen.</div></div>
+      <a class="btn" href="#/k/${clientId}/kundfakturor">Visa kundfakturor</a></div>`);
+  });
 }
 
 const SIZE_LIMIT = 20 * 1024 * 1024;
@@ -968,6 +980,48 @@ async function viewSettings(clientId) {
       route();
     } catch (err) { fail(err); }
   };
+}
+
+/* ---------- Kundfakturor ---------- */
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+async function viewReceivables(clientId, fresh = false) {
+  const c = client(clientId);
+  if (!c) throw new Error('Klienten finns inte eller du saknar behörighet');
+  const r = await api('GET', `/clients/${clientId}/customer-invoices${fresh ? '?fresh=1' : ''}`);
+  const head = h`<div class="top"><div><h1>Kundfakturor</h1><div class="sub">${c.name} · Från Fortnox${r.available ? ` · läst ${when(r.fetchedAt)}` : ''}</div></div>
+    ${r.available ? h`<div class="tools"><button class="btn" data-act="rc-fresh">Läs om</button></div>` : ''}</div>`;
+  if (!r.available) {
+    shell(h`<div class="fadein">${head}<div class="card stack3"><b>${r.needsScope ? 'Bok behöver behörighet till kundfakturor' : 'Kundfakturor går inte att läsa'}</b>
+      <span class="small mut">${r.reason}${r.needsScope ? ' Bocka först i Kundfaktura under behörigheter för integrationen i Fortnox utvecklarportal.' : ''}</span>
+      ${r.needsScope ? h`<div><a class="btn pri" href="/oauth/fortnox/start?clientId=${clientId}">Koppla om Fortnox</a></div>` : ''}</div></div>`, `#/k/${clientId}/kundfakturor`);
+    return;
+  }
+  const status = (x) => x.daysOverdue > 0 ? chip([`${plural(x.daysOverdue, 'dag', 'dagar')} sen`, x.daysOverdue > 14 ? 'block' : 'review'])
+    : chip([x.dueDate === new Date().toISOString().slice(0, 10) ? 'Förfaller i dag' : 'Ej förfallen', 'mut']);
+  shell(h`<div class="fadein">${head}
+    <div class="kpis">
+      <div class="card kpi"><div class="n">${krShort.format(r.outstandingOre / 100)} kr</div><div class="l">Obetalt</div><div class="c">${plural(r.unpaid.length, 'faktura', 'fakturor')}${r.foreignCount ? `, varav ${r.foreignCount} i utländsk valuta (inte med i summan)` : ''}</div></div>
+      <div class="card kpi"><div class="n" style="${r.overdueCount ? 'color:var(--red)' : ''}">${krShort.format(r.overdueOre / 100)} kr</div><div class="l">Förfallet</div><div class="c">${r.overdueCount ? plural(r.overdueCount, 'faktura', 'fakturor') : 'Inget förfallet'}</div></div>
+      <div class="card kpi"><div class="n">${krShort.format(r.dueSoonOre / 100)} kr</div><div class="l">Förfaller inom 7 dagar</div><div class="c">väntas in på banken</div></div>
+      <div class="card kpi"><div class="n">${r.avgDaysToPay ?? '–'}${r.avgDaysToPay != null ? h` <span class="small mut">dagar</span>` : ''}</div><div class="l">Snitt från faktura till betalt</div><div class="c">senaste halvåret, ${plural(r.recentlyPaid.length, 'betald', 'betalda')} visas nedan</div></div>
+    </div>
+    ${r.unpaid.length ? h`<div class="card scroll" style="padding:4px 8px"><table class="stack"><thead><tr><th>Faktura</th><th>Kund</th><th>Förfaller</th><th class="num">Kvar att betala</th><th></th></tr></thead>
+      <tbody>${r.unpaid.map((x) => h`<tr><td data-l="Faktura">${x.number}<div class="small mut">${x.date}</div></td>
+        <td data-l="Kund">${x.customer}${x.usuallyLate != null && x.usuallyLate > 3 ? h`<div class="small mut">brukar betala ${x.usuallyLate} dagar sent</div>` : ''}</td>
+        <td data-l="Förfaller" class="nw">${x.dueDate}</td>
+        <td data-l="Kvar" class="num">${money(x.balanceOre, x.currency)}${x.balanceOre !== x.totalOre ? h`<div class="small mut">av ${money(x.totalOre, x.currency)}</div>` : ''}</td>
+        <td data-l="">${status(x)}</td></tr>`)}</tbody></table></div>`
+      : h`<div class="card empty">Alla kundfakturor är betalda.</div>`}
+    ${r.slowPayers.length ? h`<div class="card stack3" style="margin-top:16px"><b>Kunder som brukar betala sent</b>
+      <ul class="chk">${r.slowPayers.map((p) => h`<li><span class="ic warn">·</span><span>${p.customer}: i snitt ${p.avgDaysLate} dagar efter förfallodagen (${plural(p.paid, 'faktura', 'fakturor')})</span></li>`)}</ul>
+      <span class="small mut">Överväg kortare betalningsvillkor eller förskott för dem.</span></div>` : ''}
+    ${r.recentlyPaid.length ? h`<details class="card" style="margin-top:16px"><summary><b style="font-weight:500">Nyss betalda</b></summary>
+      <table class="stack" style="margin-top:8px"><tbody>${r.recentlyPaid.map((x) => h`<tr><td data-l="Faktura">${x.number}</td><td data-l="Kund">${x.customer}</td><td data-l="Betald" class="nw">${x.paidDate}</td>
+        <td data-l="" class="small mut">${x.daysLate > 0 ? `${x.daysLate} dagar sent` : x.daysLate < 0 ? `${-x.daysLate} dagar tidigt` : 'i tid'}</td><td data-l="Belopp" class="num">${money(x.totalOre, x.currency)}</td></tr>`)}</tbody></table></details>` : ''}
+    <p class="small mut" style="margin-top:14px">Inbetalningar prickas av i Fortnox. Med bankkopplingen sker det oftast av sig själv via OCR-numret.</p>
+  </div>`, `#/k/${clientId}/kundfakturor`);
+  const f = $('[data-act=rc-fresh]');
+  if (f) f.onclick = () => viewReceivables(clientId, true).catch(fail);
 }
 
 /* ---------- Moms ---------- */

@@ -10,7 +10,7 @@ import { FortnoxHttp } from './fortnox/http.js';
 import { FortnoxOAuth } from './fortnox/oauth.js';
 import { DbTokenProvider } from './fortnox/tokens.js';
 import { MemoryLedger } from './ledger/memory.js';
-import { demoLedgerHistory, demoVoucherHistory } from './ledger/demo-history.js';
+import { demoCustomerInvoices, demoLedgerHistory, demoVoucherHistory } from './ledger/demo-history.js';
 import type { LedgerPort } from './ledger/port.js';
 import { OutboxWorker } from './outbox/worker.js';
 import { reconcileBank } from './services/bank.js';
@@ -46,6 +46,7 @@ function ledgerFor(clientId: string): LedgerPort {
       const m = new MemoryLedger();
       m.history = demoLedgerHistory();
       m.voucherHist = demoVoucherHistory();
+      m.customers = demoCustomerInvoices();
       ledgers.set(clientId, (l = m));
     }
     return l;

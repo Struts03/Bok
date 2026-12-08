@@ -3,7 +3,7 @@ import type { HistoryInvoice, HistoryRow, HistoryVoucher } from '../domain/histo
  * DEMO: en huvudbok i minnet, för att köra hela produkten lokalt utan Fortnox.
  * Används bara när LEDGER=memory. Allt försvinner när servern startas om.
  */
-import type { FileToAttach, LedgerPort, LedgerRef, SupplierInvoicePayload, SupplierPaymentPayload, SupplierRef, VoucherPayload } from './port.js';
+import type { CustomerInvoice, FileToAttach, LedgerPort, LedgerRef, SupplierInvoicePayload, SupplierPaymentPayload, SupplierRef, VoucherPayload } from './port.js';
 
 export class MemoryLedger implements LedgerPort {
   readonly invoices: Array<{ givenNumber: string; supplierNo: string; invoiceNo: string; totalOre: number; comments: string; booked: boolean; files: string[] }> = [];
@@ -73,6 +73,11 @@ export class MemoryLedger implements LedgerPort {
       ...this.voucherHist.filter((v) => inside(v.date)).flatMap((v) => v.rows),
       ...this.history.filter((i) => inside(i.date) && i.currency === 'SEK').flatMap((i) => i.rows),
     ].map(({ account, debitOre, creditOre }) => ({ account, debitOre, creditOre }));
+  }
+  /** Kundfakturor: obetalda och betalda. */
+  customers: { unpaid: CustomerInvoice[]; paid: CustomerInvoice[] } = { unpaid: [], paid: [] };
+  async customerInvoices(paidSince: string) {
+    return { unpaid: this.customers.unpaid, paid: this.customers.paid.filter((x) => x.date >= paidSince) };
   }
   /** Verifikationer (t.ex. kortköp) som bokförts innan Bok kopplades in. */
   voucherHist: HistoryVoucher[] = [];

@@ -79,7 +79,7 @@ Logga in och klicka **Koppla Fortnox** på bolagets sida. Ställ sedan in kvitto
 Kopplingen är kontrollerad mot Fortnox API-dokumentation men inte provad mot ett riktigt bolag. Ställ först in appen i utvecklarportalen:
 
 - Redirect-URI: samma som `FORTNOX_REDIRECT_URI`.
-- Scopes: `bookkeeping`, `supplierinvoice`, `supplier`, `payment`, `inbox`, `connectfile`, `settings`, `companyinformation`.
+- Scopes: `bookkeeping`, `supplierinvoice`, `supplier`, `payment`, `inbox`, `connectfile`, `settings`, `companyinformation`, `invoice` (kundfakturor, bara läsning). Läggs ett scope till i efterhand: bocka i det i utvecklarportalen först, och tryck sedan **Koppla om Fortnox** i Bok.
 - Servicekonto påslaget, om du använder `FORTNOX_SERVICE_ACCOUNT=1`.
 - I bolaget: ett betalsätt (t.ex. BG) som bokför på bankkontot, under Inställningar, Bokföring, Betalsätt.
 

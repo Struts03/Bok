@@ -3,6 +3,7 @@
  * bokförts i Fortnox före Bok. Alla namn och nummer är syntetiska.
  */
 import type { HistoryInvoice, HistoryVoucher } from '../domain/history.js';
+import type { CustomerInvoice } from './port.js';
 
 /** Org.nr med giltig kontrollsiffra ur nio siffror. */
 function orgnr(nine: string) {
@@ -77,4 +78,28 @@ export function demoVoucherHistory(today = new Date()): HistoryVoucher[] {
     });
   }
   return out;
+}
+
+/** Kundfakturor för demon: några obetalda (två förfallna) och ett halvår betalda. */
+export function demoCustomerInvoices(today = new Date()): { unpaid: CustomerInvoice[]; paid: CustomerInvoice[] } {
+  const day = (offset: number) => new Date(today.getTime() + offset * 86_400_000).toISOString().slice(0, 10);
+  const inv = (no: number, customer: string, dateOff: number, totalOre: number, paidOff: number | null, partial = 0): CustomerInvoice => ({
+    number: String(no), customer, date: day(dateOff), dueDate: day(dateOff + 30), currency: 'SEK', totalOre,
+    balanceOre: paidOff == null ? totalOre - partial : 0, sent: true, paidDate: paidOff == null ? null : day(dateOff + 30 + paidOff),
+  });
+  const unpaid = [
+    inv(2041, 'Lindqvist Fastighetsförvaltning AB', -52, 8750000, null),
+    inv(2044, 'Härnö Bygg AB', -41, 3125000, null, 1000000),
+    inv(2047, 'Vänerstrand Bostäder AB', -24, 14062500, null),
+    inv(2049, 'Lindqvist Fastighetsförvaltning AB', -10, 6250000, null),
+    inv(2050, 'Ekbacken Förvaltning AB', -3, 4687500, null),
+  ];
+  const customers = ['Lindqvist Fastighetsförvaltning AB', 'Härnö Bygg AB', 'Vänerstrand Bostäder AB', 'Ekbacken Förvaltning AB'];
+  const lateness = [14, 2, -1, 0];
+  const paid: CustomerInvoice[] = [];
+  for (let i = 0; i < 14; i++) {
+    const c = i % 4;
+    paid.push(inv(2026 + i, customers[c]!, -175 + i * 10, 5000000 + ((i * 7919) % 6000000), lateness[c]! + (i % 3)));
+  }
+  return { unpaid, paid };
 }

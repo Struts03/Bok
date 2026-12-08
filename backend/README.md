@@ -23,7 +23,7 @@ npm start              # API på :3000, tolkning och utkorg var 2:a sekund
 ```
 
 ```bash
-npm test               # 182 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik och API
+npm test               # 184 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik och API
 ```
 
 Testerna behöver databasen `bokforing_test` och rollerna `app_owner` (ägare) och `app_user` (appen). Se `test/helpers.ts`.
@@ -122,6 +122,10 @@ När en konsult godkänner samma leverantör på samma konto för tredje gången
 ## Kontoförslag för nya leverantörer
 
 När en leverantör saknar regel föreslår LLM-steget kostnadskonto i BAS i samma anrop som läser underlaget, med kontonamn, en motivering och hur säkert förslaget är. Bolagets tidigare konton (historiken från Fortnox och det Bok bokfört) skickas med, så att liknande köp hamnar på samma konto. Förslaget fylls i konteringen och syns i granskningen. Det bokför aldrig något själv: utfallet är granskning tills leverantören har en godkänd regel. Osäkra förslag, och konton som inte är kostnader eller tillgångar (1100–1499, 4000–7999), fylls inte i. Är leverantören ny läggs den upp i samma steg som godkännandet, efter att uppgifterna och bankgirot kontrollerats.
+
+## Kundfakturor
+
+Under **Kundfakturor** läses obetalda och nyss betalda kundfakturor från Fortnox (behörigheten `invoice`): obetalt, förfallet, vad som förfaller inom en vecka, snittid från faktura till betalt och kunder som brukar betala sent. Startsidan visar förfallna fakturor. Svaret sparas i tio minuter så att Fortnox inte belastas; **Läs om** hämtar direkt. Inget skrivs: inbetalningar prickas av i Fortnox, oftast automatiskt via bankkopplingen och OCR.
 
 ## Moms
 

@@ -8,6 +8,20 @@ import type { VoucherLine } from '../domain/types.js';
  * huvudbok (eller en egen) kan kopplas in senare utan att flödet byggs om.
  */
 
+/** En kundfaktura i huvudboken. Belopp i öre. balanceOre är det som återstår att betala. */
+export interface CustomerInvoice {
+  number: string;
+  customer: string;
+  date: string;
+  dueDate: string;
+  currency: string;
+  totalOre: number;
+  balanceOre: number;
+  sent: boolean;
+  /** Dagen den blev helt betald, om den är det. */
+  paidDate: string | null;
+}
+
 export interface SupplierRef {
   orgnr: string;
   name: string;
@@ -98,6 +112,8 @@ export interface LedgerPort {
   supplierInvoiceHistory?(fromDate: string, onProgress?: (n: number) => void): Promise<HistoryInvoice[]>;
   /** Verifikationer från och med datumet som inte skapats av reskontran, med rader. Valfri. */
   voucherHistory?(fromDate: string, onProgress?: (n: number) => void): Promise<HistoryVoucher[]>;
+  /** Obetalda kundfakturor och de som betalats sedan paidSince. Valfri. Kräver behörigheten invoice i Fortnox. */
+  customerInvoices?(paidSince: string): Promise<{ unpaid: CustomerInvoice[]; paid: CustomerInvoice[] }>;
   /** Alla verifikationsrader med transaktionsdatum i perioden, oavsett typ. Valfri. Används för momsen. */
   periodRows?(from: string, to: string, onProgress?: (n: number) => void): Promise<Array<{ account: number; debitOre: number; creditOre: number }>>;
 }

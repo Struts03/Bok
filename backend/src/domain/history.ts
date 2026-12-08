@@ -98,3 +98,84 @@ export function learn(invoices: HistoryInvoice[]): Learned[] {
 
 /** Gränsen för automatik: största belopp hittills plus en fjärdedel, avrundat uppåt till hundratal kronor. */
 export const limitFor = (maxTotalOre: number) => Math.ceil((maxTotalOre * 1.25) / 10_000) * 10_000;
+
+/* ---------- Verifikationer ---------- */
+
+/**
+ * En verifikation ur huvudboken, t.ex. ett kortköp eller en betalning från banken som bokförts
+ * utan leverantörsfaktura. Den har ingen leverantör, bara en text som "Kortköp TELIA".
+ */
+export interface HistoryVoucher {
+  /** År, serie och nummer, t.ex. "3:A12". */
+  externalId: string;
+  date: string;
+  description: string;
+  /** Fortnox ReferenceType, t.ex. MANUAL eller SUPPLIERINVOICE. */
+  referenceType: string | null;
+  rows: HistoryRow[];
+}
+
+/** Verifikationer som skapats av reskontran. Fakturorna läses för sig, och betalningar säger inget om kostnaden. */
+export const SKIPPED_REFERENCE_TYPES = new Set(['SUPPLIERINVOICE', 'SUPPLIERPAYMENT', 'INVOICE', 'INVOICEPAYMENT', 'ACCRUAL']);
+
+const isExpense = (a: number) => a >= 4000 && a <= 7999;
+const isInputVat = (a: number) => a >= 2640 && a <= 2649;
+const isOutputVat = (a: number) => a >= 2610 && a <= 2639;
+
+/**
+ * Kostnaden i en verifikation: ett kostnadskonto (4000–7999) i debet och ingående moms.
+ * null om verifikationen inte är en enkel kostnad (flera kostnadskonton, intäkter, omföringar).
+ * Momssatsen blir null vid omvänd skattskyldighet (utgående moms i samma verifikation).
+ */
+export function voucherCost(v: HistoryVoucher): { account: number; totalOre: number; vatOre: number; vatRate: number | null } | null {
+  if (v.referenceType && SKIPPED_REFERENCE_TYPES.has(v.referenceType)) return null;
+  const net = new Map<number, number>();
+  for (const r of v.rows) net.set(r.account, (net.get(r.account) ?? 0) + r.debitOre - r.creditOre);
+  const costs = [...net].filter(([a, n]) => isExpense(a) && n !== 0);
+  if (costs.length !== 1 || costs[0]![1] <= 0) return null;
+  const [account, costOre] = costs[0]!;
+  const vatOre = [...net].filter(([a]) => isInputVat(a)).reduce((s, [, n]) => s + n, 0);
+  if (vatOre < 0) return null;
+  const reverse = [...net].some(([a, n]) => isOutputVat(a) && n !== 0);
+  const totalOre = costOre + vatOre;
+  return { account, totalOre, vatOre, vatRate: reverse ? null : vatRate(totalOre, vatOre) };
+}
+
+/** Ord som inte säger vem man köpt av: betalsätt, bolagsform och liknande. */
+const NOISE = new Set([
+  'kortköp', 'kortkop', 'kort', 'köp', 'kop', 'betalning', 'betalt', 'betald', 'faktura', 'fakt', 'inbetalning', 'utbetalning',
+  'bg', 'pg', 'bankgiro', 'plusgiro', 'autogiro', 'ag', 'swish', 'ref', 'ocr', 'avser', 'enl', 'kvitto', 'månad', 'manad', 'abonnemang',
+  'ab', 'aktiebolag', 'publ', 'hb', 'kb', 'ltd', 'limited', 'inc', 'gmbh', 'as', 'asa', 'oy', 'oyj', 'bv', 'llc', 'sverige', 'sweden', 'i', 'och',
+  'jan', 'feb', 'mar', 'apr', 'maj', 'jun', 'jul', 'aug', 'sep', 'okt', 'nov', 'dec',
+  'januari', 'februari', 'mars', 'april', 'juni', 'juli', 'augusti', 'september', 'oktober', 'november', 'december',
+]);
+/** Förstaord som är för vanliga för att ensamma peka ut en leverantör. */
+const GENERIC_FIRST = new Set(['svenska', 'svensk', 'nordic', 'nordiska', 'scandinavian', 'international', 'sverige', 'the', 'bolaget', 'konsult']);
+
+/** Ett namn eller en verifikationstext som jämförbar nyckel: "Kortköp TELIA 2025-03" → "telia". */
+export function nameKey(s: string): string | null {
+  const words = s.toLowerCase().replace(/[^a-z0-9åäöéü]+/g, ' ').split(' ')
+    .filter((w) => w && !/\d/.test(w) && !NOISE.has(w));
+  const key = words.join(' ');
+  return key.length >= 3 ? key : null;
+}
+
+/** Hör verifikationstexten till leverantören? Hellre ingen träff än fel träff. */
+export function namesMatch(supplierKey: string, voucherKey: string): boolean {
+  if (supplierKey === voucherKey) return true;
+  if (voucherKey.startsWith(`${supplierKey} `) || (voucherKey.length >= 4 && supplierKey.startsWith(`${voucherKey} `))) return true;
+  const a = supplierKey.split(' ')[0]!;
+  return a.length >= 5 && !GENERIC_FIRST.has(a) && voucherKey.split(' ')[0] === a;
+}
+
+/** Verifikationen som en faktura, så att samma lärande (learn) kan användas. */
+export function voucherAsInvoice(v: HistoryVoucher, supplierNo: string): HistoryInvoice | null {
+  const c = voucherCost(v);
+  // Omvänd skattskyldighet (t.ex. tjänster från EU) lärs inte: fakturan har ingen svensk moms att jämföra med.
+  if (!c || (c.vatRate == null && c.vatOre > 0)) return null;
+  return {
+    externalId: v.externalId, supplierNo, supplierOrgnr: null, supplierName: v.description, date: v.date, currency: 'SEK',
+    totalOre: c.totalOre, vatOre: c.vatOre,
+    rows: [{ account: c.account, debitOre: c.totalOre - c.vatOre, creditOre: 0 }],
+  };
+}

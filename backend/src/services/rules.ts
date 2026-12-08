@@ -1,5 +1,7 @@
 import { audit, withClients, type Db, type Tx } from '../db/pool.js';
+import { learn, limitFor, nameKey, namesMatch } from '../domain/history.js';
 import type { RuleMode } from '../domain/types.js';
+import { normOrgnr, orgnrValid } from '../extraction/swedish.js';
 import { NotAllowedError } from './invoices.js';
 
 type User = { id: string; name: string };
@@ -105,4 +107,62 @@ export async function approveRuleVersion(db: Db, user: User, clientId: string, r
     await tx.query('UPDATE rule_versions SET approved_by = $2, approved_at = now(), mode = $3, self_approved = $4 WHERE id = $1', [ruleVersionId, user.id, mode, self]);
     await audit(tx, { clientId, actor: user.name, entity: 'rule_version', entityId: ruleVersionId, action: self ? 'self_approved' : 'approved', data: { mode } });
   });
+}
+
+/**
+ * Lärande ur verifikationerna i huvudboken. De har ingen leverantör, bara en text som "Kortköp TELIA".
+ * När texten hör till leverantören (namesMatch) och minst tre av dem, och nästan alla, ligger på samma
+ * konto och moms, kopplas de till leverantören och en regel föreslås. Annars görs ingenting.
+ * Returnerar regelversionens id eller null.
+ */
+export async function linkVoucherHistory(tx: Tx, clientId: string, supplier: { id: string; name: string }, proposedBy: { id: string; name: string }) {
+  const sk = nameKey(supplier.name);
+  if (!sk) return null;
+  if ((await tx.query('SELECT 1 FROM rules WHERE supplier_id = $1', [supplier.id])).rowCount) return null;
+  const keys = (await tx.query(
+    "SELECT DISTINCT name_key FROM ledger_history WHERE client_id = $1 AND kind = 'voucher' AND supplier_id IS NULL AND name_key IS NOT NULL", [clientId],
+  )).rows.map((r) => r.name_key as string).filter((k) => namesMatch(sk, k));
+  if (!keys.length) return null;
+  const rows = (await tx.query(
+    `SELECT external_id, to_char(doc_date,'YYYY-MM-DD') AS d, total_ore, vat_ore, account, supplier_name FROM ledger_history
+     WHERE client_id = $1 AND kind = 'voucher' AND supplier_id IS NULL AND name_key = ANY($2)`, [clientId, keys],
+  )).rows;
+  const [l] = learn(rows.map((r) => ({
+    externalId: r.external_id, supplierNo: 'v', supplierOrgnr: null, supplierName: supplier.name, date: r.d, currency: 'SEK',
+    totalOre: Number(r.total_ore), vatOre: Number(r.vat_ore), rows: [{ account: r.account, debitOre: Number(r.total_ore) - Number(r.vat_ore), creditOre: 0 }],
+  })));
+  if (!l || l.account == null || l.vatRate == null) return null;
+  await tx.query(
+    "UPDATE ledger_history SET supplier_id = $2 WHERE client_id = $1 AND kind = 'voucher' AND supplier_id IS NULL AND name_key = ANY($3)", [clientId, supplier.id, keys]);
+  const rule = (await tx.query('INSERT INTO rules (client_id, supplier_id) VALUES ($1,$2) RETURNING id', [clientId, supplier.id])).rows[0].id;
+  const v = (await tx.query(
+    `INSERT INTO rule_versions (client_id, rule_id, version, account, vat_rate, limit_ore, mode, proposed_by, learned_from)
+     VALUES ($1,$2,1,$3,$4,$5,'suggest',$6,'fortnox_voucher') RETURNING id`,
+    [clientId, rule, l.account, l.vatRate, limitFor(l.maxTotalOre), proposedBy.id],
+  )).rows[0].id as string;
+  await audit(tx, { clientId, actor: proposedBy.name, entity: 'rule_version', entityId: v, action: 'suggested_from_ledger_vouchers',
+    data: { supplierId: supplier.id, account: l.account, vatRate: l.vatRate, texts: keys, why: l.why } });
+  return v;
+}
+
+/**
+ * Ett underlag från en leverantör som saknar regel: finns verifikationer i historiken som hör till den?
+ * Leverantören läggs då upp och får en föreslagen regel. Förslaget står i namnet på den som läste historiken.
+ */
+export async function ruleFromVoucherHistory(tx: Tx, clientId: string, orgnr: string | null, name: string | null) {
+  const norm = orgnr ? normOrgnr(orgnr) : null;
+  if (!orgnr || !name || !norm || !orgnrValid(norm)) return null;
+  const by = (await tx.query(
+    `SELECT u.id, u.name FROM history_imports h JOIN users u ON u.id = h.started_by
+     WHERE h.client_id = $1 AND h.status = 'done' ORDER BY h.started_at DESC LIMIT 1`, [clientId],
+  )).rows[0];
+  if (!by) return null;
+  if (!(await tx.query("SELECT 1 FROM ledger_history WHERE client_id = $1 AND kind = 'voucher' AND supplier_id IS NULL LIMIT 1", [clientId])).rowCount) return null;
+  const existing = (await tx.query('SELECT id FROM suppliers WHERE client_id = $1 AND orgnr = $2', [clientId, orgnr])).rows[0];
+  // Leverantören läggs bara upp om något faktiskt lärdes. Savepoint, så att inget blir kvar annars.
+  await tx.query('SAVEPOINT voucher_rule');
+  const id = existing?.id ?? (await tx.query('INSERT INTO suppliers (client_id, orgnr, name) VALUES ($1,$2,$3) RETURNING id', [clientId, orgnr, name])).rows[0].id;
+  const v = await linkVoucherHistory(tx, clientId, { id, name }, by);
+  await tx.query(v ? 'RELEASE SAVEPOINT voucher_rule' : 'ROLLBACK TO SAVEPOINT voucher_rule');
+  return v ? { supplierId: id as string, ruleVersionId: v } : null;
 }

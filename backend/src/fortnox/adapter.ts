@@ -1,4 +1,4 @@
-import type { HistoryInvoice } from '../domain/history.js';
+import { SKIPPED_REFERENCE_TYPES, type HistoryInvoice, type HistoryVoucher } from '../domain/history.js';
 import type { VoucherLine } from '../domain/types.js';
 import {
   LedgerRejected,
@@ -23,7 +23,8 @@ function rows(lines: VoucherLine[]) {
 }
 
 interface FxSupplier { SupplierNumber: string; OrganisationNumber?: string; Name?: string }
-interface FxRow { Account?: number | string; Debit?: number | string; Credit?: number | string }
+interface FxRow { Account?: number | string; Debit?: number | string; Credit?: number | string; Removed?: boolean }
+interface FxVoucherItem { VoucherSeries: string; VoucherNumber: number | string; Year: number | string; Description?: string; TransactionDate?: string; ReferenceType?: string; VoucherRows?: FxRow[] }
 interface FxHistoryInvoice {
   GivenNumber: string | number; SupplierNumber: string | number; SupplierName?: string; InvoiceDate?: string;
   Currency?: string; Total?: number | string; VAT?: number | string; Booked?: boolean; Cancelled?: boolean; Credit?: boolean;
@@ -225,7 +226,8 @@ export class FortnoxLedger implements LedgerPort {
     for (let page = 1; page < 200; page++) {
       const q = new URLSearchParams({ fromdate: fromDate, limit: '500', page: String(page) });
       const r = await this.http.get<{ SupplierInvoices?: FxHistoryInvoice[]; MetaInformation?: { '@TotalPages'?: number } }>(`${PATHS.supplierInvoices}?${q}`);
-      list.push(...(r.SupplierInvoices ?? []).filter((x) => x.Booked && !x.Cancelled));
+      // Listan har inte alltid Booked med. Bara det som säkert är makulerat eller obokfört hoppas över här.
+      list.push(...(r.SupplierInvoices ?? []).filter((x) => x.Booked !== false && x.Cancelled !== true));
       if (page >= Number(r.MetaInformation?.['@TotalPages'] ?? 1)) break;
     }
     const out: HistoryInvoice[] = [];
@@ -233,6 +235,7 @@ export class FortnoxLedger implements LedgerPort {
       // Listan har inte alltid raderna med. Då hämtas fakturan.
       const full = item.SupplierInvoiceRows?.length ? item
         : (await this.http.get<{ SupplierInvoice: FxHistoryInvoice }>(PATHS.supplierInvoice(String(item.GivenNumber)))).SupplierInvoice;
+      if (full.Booked === false || full.Cancelled === true) continue;
       const s = sup.get(String(item.SupplierNumber));
       out.push({
         externalId: String(item.GivenNumber),
@@ -244,6 +247,38 @@ export class FortnoxLedger implements LedgerPort {
         totalOre: full.Credit ? -Math.abs(ore(full.Total ?? 0)) : ore(full.Total ?? 0),
         vatOre: Math.abs(ore(full.VAT ?? 0)),
         rows: (full.SupplierInvoiceRows ?? []).map((r) => ({ account: Number(r.Account), debitOre: ore(r.Debit ?? 0), creditOre: ore(r.Credit ?? 0) })),
+      });
+      onProgress?.(out.length);
+    }
+    return out;
+  }
+
+  async voucherHistory(fromDate: string, onProgress?: (n: number) => void): Promise<HistoryVoucher[]> {
+    const fy = await this.http.get<{ FinancialYears?: Array<{ Id: number | string; FromDate: string; ToDate: string }> }>(`${PATHS.financialYears}?limit=500`);
+    const items: FxVoucherItem[] = [];
+    for (const y of (fy.FinancialYears ?? []).filter((x) => x.ToDate >= fromDate)) {
+      for (let page = 1; page < 200; page++) {
+        const q = new URLSearchParams({ financialyear: String(y.Id), fromdate: fromDate, limit: '500', page: String(page) });
+        const r = await this.http.get<{ Vouchers?: FxVoucherItem[]; MetaInformation?: { '@TotalPages'?: number } }>(`${PATHS.vouchers}?${q}`);
+        for (const v of r.Vouchers ?? []) {
+          if ((v.TransactionDate ?? fromDate) < fromDate) continue;
+          if (v.ReferenceType && SKIPPED_REFERENCE_TYPES.has(v.ReferenceType)) continue;
+          items.push({ ...v, Year: v.Year ?? y.Id });
+        }
+        if (page >= Number(r.MetaInformation?.['@TotalPages'] ?? 1)) break;
+      }
+    }
+    const out: HistoryVoucher[] = [];
+    for (const v of items) {
+      // Listan har inte raderna. Varje verifikation hämtas för sig.
+      const full = v.VoucherRows?.length ? v
+        : (await this.http.get<{ Voucher: FxVoucherItem }>(PATHS.voucher(v.VoucherSeries, Number(v.VoucherNumber), Number(v.Year)))).Voucher;
+      out.push({
+        externalId: `${v.Year}:${v.VoucherSeries}${v.VoucherNumber}`,
+        date: String(full.TransactionDate ?? v.TransactionDate ?? fromDate),
+        description: String(full.Description ?? v.Description ?? ''),
+        referenceType: full.ReferenceType ?? v.ReferenceType ?? null,
+        rows: (full.VoucherRows ?? []).filter((r) => !r.Removed).map((r) => ({ account: Number(r.Account), debitOre: ore(r.Debit ?? 0), creditOre: ore(r.Credit ?? 0) })),
       });
       onProgress?.(out.length);
     }

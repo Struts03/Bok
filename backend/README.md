@@ -23,7 +23,7 @@ npm start              # API på :3000, tolkning och utkorg var 2:a sekund
 ```
 
 ```bash
-npm test               # 171 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik och API
+npm test               # 175 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik och API
 ```
 
 Testerna behöver databasen `bokforing_test` och rollerna `app_owner` (ägare) och `app_user` (appen). Se `test/helpers.ts`.
@@ -122,6 +122,8 @@ När en konsult godkänner samma leverantör på samma konto för tredje gången
 ## Lär av Fortnox
 
 Under **Leverantörer och regler** läser **Läs historiken** de bokförda leverantörsfakturorna från de senaste 24 månaderna i Fortnox. Inget bokförs. Leverantörerna läggs upp med sitt nummer i Fortnox. En leverantör med minst tre fakturor, där minst 80 % ligger på samma kostnadskonto och momssats, får en föreslagen regel. Gränsen sätts till det största beloppet plus en fjärdedel. Leverantörer med blandade konton, för få fakturor eller utan svenskt org.nr får ingen regel, och skälet visas.
+
+Verifikationerna läses också: kortköp, autogiron och betalningar som bokförts utan leverantörsfaktura. Varje enkel kostnad (ett kostnadskonto 4000–7999 och ingående moms) sparas med sin text, t.ex. "Kortköp TELIA". När ett kvitto eller en faktura kommer från en leverantör vars namn känns igen i minst tre sådana verifikationer, och nästan alla ligger på samma konto och moms, läggs leverantören upp med en föreslagen regel och verifikationerna räknas som bokförda underlag. Omvänd skattskyldighet lärs inte.
 
 **Godkänn N regler som automatiska** godkänner alla förslagen på en gång. I ensamläge räcker historiken som bevis: fakturorna i Fortnox räknas som bokförda underlag på kontot. Utan ensamläge krävs en kollega. Importen kan köras igen utan att något dubbleras, och den följer fortfarande bolagets gräns för automatik.
 

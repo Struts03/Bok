@@ -1,5 +1,5 @@
 import type { Ore } from '../domain/money.js';
-import type { HistoryInvoice } from '../domain/history.js';
+import type { HistoryInvoice, HistoryVoucher } from '../domain/history.js';
 import type { VoucherLine } from '../domain/types.js';
 
 /**
@@ -96,4 +96,6 @@ export interface LedgerPort {
    * att lära Bok hur leverantörerna brukar bokföras. Valfri: en huvudbok utan historik saknar den.
    */
   supplierInvoiceHistory?(fromDate: string, onProgress?: (n: number) => void): Promise<HistoryInvoice[]>;
+  /** Verifikationer från och med datumet som inte skapats av reskontran, med rader. Valfri. */
+  voucherHistory?(fromDate: string, onProgress?: (n: number) => void): Promise<HistoryVoucher[]>;
 }

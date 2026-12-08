@@ -8,7 +8,7 @@ import type { IntentPayload } from '../outbox/worker.js';
 import type { DocumentStore } from '../storage/documents.js';
 import { assertCard, receiptCreditAccount } from './cards.js';
 import { ensureQuestion, questionForChecks } from './customer.js';
-import { suggestRuleFromHistory } from './rules.js';
+import { ruleFromVoucherHistory, suggestRuleFromHistory } from './rules.js';
 
 export class ConflictError extends Error {
   constructor(message: string) {
@@ -150,8 +150,14 @@ export async function propose(db: Db, ledger: LedgerPort, clientId: string, invo
     }
     const fields = (await tx.query('SELECT name, value, confidence, bbox FROM extracted_fields WHERE invoice_id = $1', [invoiceId])).rows;
     const facts = rowToFacts(inv, fields, inv.channel);
-    const supplier = (await tx.query('SELECT id, bankgiro FROM suppliers WHERE client_id = $1 AND orgnr = $2', [clientId, inv.supplier_orgnr])).rows[0];
-    const rule = supplier ? await activeRule(tx, supplier.id) : undefined;
+    const findSupplier = async () => (await tx.query('SELECT id, bankgiro FROM suppliers WHERE client_id = $1 AND orgnr = $2', [clientId, inv.supplier_orgnr])).rows[0];
+    let supplier = await findSupplier();
+    let rule = supplier ? await activeRule(tx, supplier.id) : undefined;
+    // Ingen regel: kanske har leverantören bokförts som verifikationer i huvudboken (t.ex. kortköp).
+    if (!rule && await ruleFromVoucherHistory(tx, clientId, inv.supplier_orgnr, inv.supplier_name)) {
+      supplier = await findSupplier();
+      rule = await activeRule(tx, supplier.id);
+    }
     const median = supplier
       ? (await tx.query(
         `SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY t) AS m FROM (

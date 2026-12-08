@@ -555,6 +555,15 @@ async function viewDocument(clientId, id) {
 
 /* ---------- Leverantörer och regler ---------- */
 /** Kortet där Bok lär sig av bokföringen i Fortnox. */
+function histHeadline(L, sum) {
+  const proposed = (sum.proposed || 0) + (sum.proposedFromVouchers || 0);
+  if (!sum.invoices && !sum.vouchers) return `Fortnox hade inga bokförda kostnader sedan ${L.from_date}, varken leverantörsfakturor eller verifikationer.`;
+  const parts = [];
+  if (sum.invoices) parts.push(`${sum.invoices} leverantörsfakturor från ${sum.suppliers} leverantörer`);
+  if (sum.vouchers) parts.push(`${sum.vouchers} kostnader i verifikationer`);
+  return `${parts.join(' och ')} sedan ${L.from_date}. ${proposed ? `${proposed} regler föreslagna.` : 'Inga nya regler än.'}${sum.alreadyHadRule ? ` ${sum.alreadyHadRule} leverantörer hade redan regel.` : ''}`;
+}
+
 function historyCard(clientId, c, hs) {
   if (!c?.ledger_connected) return h`<div class="card stack3"><b>Lär av bokföringen i Fortnox</b><span class="small mut">Koppla Fortnox först. Då kan Bok läsa hur leverantörerna har bokförts och ta över bokföringen direkt.</span></div>`;
   const L = hs.last;
@@ -563,14 +572,16 @@ function historyCard(clientId, c, hs) {
   const limitNote = hs.pendingLearned || sum?.proposed
     ? h`<div class="small mut">Bolagets gräns för automatik är ${krShort.format(limitKr)} kr. Allt över gränsen granskas. <a href="#/k/${clientId}/installningar">Ändra under Inställningar</a>.</div>` : '';
   if (!L) return h`<div class="card stack3"><b>Lär av bokföringen i Fortnox</b>
-    <span class="small mut">Bok läser leverantörsfakturorna från de senaste 24 månaderna och ser hur varje leverantör har bokförts. Där det är entydigt föreslås en regel med konto, moms och beloppsgräns. Inget bokförs, och inget ändras i Fortnox.</span>
+    <span class="small mut">Bok läser leverantörsfakturorna och verifikationerna (t.ex. kortköp och autogiron) från de senaste 24 månaderna och ser hur varje kostnad har bokförts. Där det är entydigt föreslås en regel med konto, moms och beloppsgräns. Inget bokförs, och inget ändras i Fortnox.</span>
     <div><button class="btn pri" data-act="hist-import">Läs historiken</button></div></div>`;
   if (L.status === 'running') return h`<div class="card stack3"><b>Läser historiken från Fortnox</b>
-    <span class="small mut"><span class="live"><i></i></span> ${L.progress ? `${L.progress} fakturor lästa hittills.` : 'Hämtar leverantörer och fakturor.'} Fortnox tillåter 25 anrop per 5 sekunder, så det tar en stund. Du kan lämna sidan.</span></div>`;
+    <span class="small mut"><span class="live"><i></i></span> ${L.progress ? `${L.progress} fakturor och verifikationer lästa hittills.` : 'Hämtar leverantörer, fakturor och verifikationer.'} Fortnox tillåter 25 anrop per 5 sekunder, så det tar en stund. Du kan lämna sidan.</span></div>`;
   if (L.status === 'failed') return h`<div class="card stack3"><b>Det gick inte att läsa historiken</b><span class="small err">${L.error || 'Okänt fel'}</span>
     <div><button class="btn" data-act="hist-import">Försök igen</button></div></div>`;
   return h`<div class="card stack3"><b>Lärt av bokföringen i Fortnox</b>
-    <span>${sum.invoices} fakturor från ${sum.suppliers} leverantörer sedan ${L.from_date}. ${sum.proposed ? `${sum.proposed} regler föreslagna.` : 'Inga nya regler.'}${sum.alreadyHadRule ? ` ${sum.alreadyHadRule} leverantörer hade redan regel.` : ''}</span>
+    <span>${histHeadline(L, sum)}</span>
+    ${sum.recurring?.length ? h`<span class="small mut">Bok känner igen ${sum.recurring.length} återkommande kostnader i verifikationerna. När ett kvitto eller en faktura från någon av dem kommer in föreslås en regel direkt, med kontot och momsen från Fortnox.</span>
+      <details class="small"><summary>Visa de ${sum.recurring.length} kostnaderna</summary><ul>${sum.recurring.map((x) => h`<li>${x.name} <span class="mut">→ konto ${x.account}, moms ${x.vatRate} % (${x.count} st)</span></li>`)}</ul></details>` : ''}
     ${hs.pendingLearned ? h`<span class="small mut">Varje regel bygger på minst tre fakturor på samma konto och moms. Godkänner du dem bokförs nya fakturor från leverantörerna automatiskt, så länge alla kontroller går igenom.</span>` : ''}
     ${limitNote}
     ${sum.notLearned?.length ? h`<details class="small"><summary>${sum.notLearned.length} leverantörer fick ingen regel</summary><ul>${sum.notLearned.map((x) => h`<li>${x.name} <span class="mut">(${x.invoices} st): ${x.why}</span></li>`)}</ul></details>` : ''}

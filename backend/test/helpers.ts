@@ -1,4 +1,4 @@
-import type { HistoryInvoice } from '../src/domain/history.js';
+import type { HistoryInvoice, HistoryVoucher } from '../src/domain/history.js';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -168,6 +168,13 @@ export class FakeLedger implements LedgerPort {
   history: HistoryInvoice[] = [];
   async supplierInvoiceHistory(fromDate: string, onProgress?: (n: number) => void) {
     const out = this.history.filter((h) => h.date >= fromDate);
+    onProgress?.(out.length);
+    return out;
+  }
+  /** Verifikationer (t.ex. kortköp) som bokförts innan Bok kopplades in. */
+  voucherHist: HistoryVoucher[] = [];
+  async voucherHistory(fromDate: string, onProgress?: (n: number) => void) {
+    const out = this.voucherHist.filter((h) => h.date >= fromDate);
     onProgress?.(out.length);
     return out;
   }

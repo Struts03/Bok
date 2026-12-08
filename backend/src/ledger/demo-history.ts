@@ -2,7 +2,7 @@
  * Påhittad historik för demohuvudboken (LEDGER=memory): leverantörsfakturor som om de
  * bokförts i Fortnox före Bok. Alla namn och nummer är syntetiska.
  */
-import type { HistoryInvoice } from '../domain/history.js';
+import type { HistoryInvoice, HistoryVoucher } from '../domain/history.js';
 
 /** Org.nr med giltig kontrollsiffra ur nio siffror. */
 function orgnr(nine: string) {
@@ -42,6 +42,29 @@ export function demoLedgerHistory(today = new Date()): HistoryInvoice[] {
         rows: [{ account, debitOre: net, creditOre: 0 }, ...(vat ? [{ account: 2641, debitOre: vat, creditOre: 0 }] : []), { account: 2440, debitOre: 0, creditOre: net + vat }],
       });
     }
+  }
+  return out;
+}
+
+/** Kortköp och autogiron som bokförts som verifikationer, utan leverantörsfaktura. */
+const VOUCHER_COSTS = [
+  { text: 'Kortköp SKRIVLY', account: 6540, rate: 25, net: 23900 },
+  { text: 'Autogiro TELVIK MOBIL', account: 6212, rate: 25, net: 39920 },
+  { text: 'Kortköp PARKAB', account: 5615, rate: 25, net: 12000 },
+] as const;
+
+export function demoVoucherHistory(today = new Date()): HistoryVoucher[] {
+  const out: HistoryVoucher[] = [];
+  for (let m = 23; m >= 1; m--) {
+    const d = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - m, 12)).toISOString().slice(0, 10);
+    VOUCHER_COSTS.forEach((c, i) => {
+      const net = c.net + ((m * 131 * (i + 1)) % 900);
+      const vat = Math.round((net * c.rate) / 100);
+      out.push({
+        externalId: `1:A${m * 10 + i}`, date: d, description: `${c.text} ${d}`, referenceType: 'MANUAL',
+        rows: [{ account: c.account, debitOre: net, creditOre: 0 }, { account: 2641, debitOre: vat, creditOre: 0 }, { account: 1930, debitOre: 0, creditOre: net + vat }],
+      });
+    });
   }
   return out;
 }

@@ -1,0 +1,11 @@
+# Caddy framför appen. DOMAIN kommer från .env, t.ex. bok.exempel.se eller 1-2-3-4.sslip.io.
+{$DOMAIN} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy same-origin
+		-Server
+	}
+	reverse_proxy app:3000
+}

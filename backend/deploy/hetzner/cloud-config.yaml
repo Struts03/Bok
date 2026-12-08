@@ -1,0 +1,16 @@
+#cloud-config
+# Bok på en ny Hetzner-server. Klistra in hela filen i rutan "Cloud config" när servern skapas
+# (Ubuntu 24.04). Efter några minuter svarar Bok på https://<ip-med-streck>.sslip.io.
+# Inga hemligheter här: Hetzner sparar den här texten. Lösenord skapas på servern,
+# och Fortnox-nyckeln matas in efteråt med kommandot `bok fortnox`.
+write_files:
+  - path: /etc/bok.conf
+    permissions: "0644"
+    content: |
+      # Egen domän, t.ex. bok.exempel.se (en A-post ska peka på serverns IP).
+      # Tomt betyder <ip-med-streck>.sslip.io, som fungerar direkt utan DNS.
+      BOK_DOMAIN=
+package_update: true
+packages: [git, curl, openssl, ufw]
+runcmd:
+  - [bash, -c, "git clone --depth 1 https://github.com/Struts03/bok.git /opt/bok && bash /opt/bok/backend/deploy/hetzner/install.sh > /var/log/bok-install.log 2>&1"]

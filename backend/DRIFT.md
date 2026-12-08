@@ -10,7 +10,25 @@ Appen är en process (API, webb, tolkning och utkorg) och Postgres. Den behöver
 - en beständig disk för originalunderlagen och databasen,
 - https, eftersom Fortnox kräver det för inloggningen och sessionskakan bara skickas över https.
 
-**Enklast:** en liten VPS i Sverige eller EU (2 GB minne räcker), Docker Compose från det här repot och Caddy framför för https. Du kan också köra i en containertjänst med EU-region, t.ex. Fly.io i Stockholm. Då behöver du en hanterad Postgres och en beständig volym för `/data/documents`. Vercel passar inte, eftersom utkorgen och tolkningen körs i bakgrunden hela tiden.
+**Enklast:** en liten VPS i Sverige eller EU (2 GB minne räcker), Docker Compose från det här repot och Caddy framför för https. För Hetzner finns en färdig installation, se nedan. Du kan också köra i en containertjänst med EU-region, t.ex. Fly.io i Stockholm. Då behöver du en hanterad Postgres och en beständig volym för `/data/documents`. Vercel passar inte, eftersom utkorgen och tolkningen körs i bakgrunden hela tiden.
+
+### Hetzner på tio minuter
+
+1. I Hetzner Cloud Console: **Add Server**. Välj plats i EU (Helsingfors, Falkenstein eller Nürnberg), **Ubuntu 24.04** och den minsta delade x86-servern (2 vCPU, 4 GB). Lägg gärna till din SSH-nyckel.
+2. Under **Cloud config**: klistra in hela [`deploy/hetzner/cloud-config.yaml`](deploy/hetzner/cloud-config.yaml). Vill du ha egen domän direkt, skriv den på raden `BOK_DOMAIN=` och peka en A-post på serverns IP. Annars får du `<ip-med-streck>.sslip.io`, som fungerar utan DNS.
+3. Slå gärna på **Backups** för servern (Hetzner tar en kopia av hela disken varje dag).
+4. Skapa servern och vänta fem minuter. Installationen loggas i `/var/log/bok-install.log`.
+5. Logga in på servern (SSH eller **Console** i Hetzner) och kör:
+
+```bash
+bok status
+bok fortnox
+bok bolag --bolag "Mitt Bolag AB" --orgnr 559xxx-xxxx --namn "Ditt Namn" --epost du@exempel.se --gräns 0
+```
+
+`bok fortnox` frågar efter Client ID och Client Secret och skriver ut redirect-URI:n som ska stå i Fortnox-appen. Hemligheten visas inte när du skriver och hamnar bara i `/opt/bok/backend/.env` på servern. `bok hjälp` visar resten: logg, backup, återställning, byte av domän och uppdatering.
+
+Installationen ([`deploy/hetzner/install.sh`](deploy/hetzner/install.sh)) gör det som står i steg 2 nedan åt dig: Docker, brandvägg (bara ssh, http och https), `.env` med slumpade lösenord, Caddy med certifikat från Let's Encrypt och backup varje natt till `/var/backups/bok` (databas, underlag och `.env`, sparas 14 dagar). Kopiera backuperna någon annanstans också, t.ex. till en Hetzner Storage Box, eftersom de annars ligger på samma disk.
 
 ## 2. Starta
 
@@ -23,6 +41,7 @@ Fyll i `.env`:
 
 | Variabel | Värde |
 |---|---|
+| `DOMAIN` | Serverns domän, t.ex. `bok.dindoman.se`. Caddy hämtar certifikat för den. |
 | `POSTGRES_PASSWORD`, `APP_OWNER_PASSWORD`, `APP_USER_PASSWORD` | Långa slumpade värden, t.ex. `openssl rand -hex 24`. Skapas när databasen startar första gången. |
 | `TOKEN_ENC_KEY` | `openssl rand -base64 32`. Krypterar Fortnox-token. Byt den inte senare, annars måste Fortnox kopplas om. |
 | `FORTNOX_CLIENT_ID`, `FORTNOX_CLIENT_SECRET` | Från din app i Fortnox utvecklarportal. |
@@ -33,18 +52,13 @@ Fyll i `.env`:
 | `LLM_PROVIDER`, `ANTHROPIC_API_KEY` | Se steg 5. Tomt till att börja med. |
 
 ```bash
-docker compose up -d --build
+docker compose --profile https up -d --build
 ```
+
+Med profilen `https` startar Caddy framför appen och hämtar certifikat för `DOMAIN` i `.env`. Utan profilen körs bara databasen och appen, på `http://localhost:3000`. Appen lyssnar bara på maskinen själv.
 
 Databasens roller skapas av `deploy/init-roles.sh`, och migreringarna körs när appen startar (`MIGRATE_ON_START=1`). Appen kör migreringarna som `app_owner`. Själva arbetet görs som `app_user`, och där gäller radnivåsäkerheten.
 
-Https med Caddy på samma server (`/etc/caddy/Caddyfile`):
-
-```
-bok.dindoman.se {
-  reverse_proxy localhost:3000
-}
-```
 
 ## 3. Lägg upp ditt bolag
 

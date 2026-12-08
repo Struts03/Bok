@@ -1,4 +1,7 @@
-# Allt på en maskin: Postgres och appen. Lösenord och nycklar läses från .env (se .env.example).
+# Allt på en maskin: Postgres och appen, och med profilen https även Caddy framför.
+# Lösenord och nycklar läses från .env (se .env.example).
+#   docker compose up -d --build                    (lokalt, http://localhost:3000)
+#   docker compose --profile https up -d --build    (server, DOMAIN i .env, se deploy/hetzner)
 services:
   db:
     image: postgres:16
@@ -22,8 +25,9 @@ services:
     restart: unless-stopped
     depends_on:
       db: { condition: service_healthy }
+    # Bara på maskinen själv. Utifrån når man appen via Caddy.
     ports:
-      - "${PORT:-3000}:3000"
+      - "127.0.0.1:${PORT:-3000}:3000"
     environment:
       MIGRATE_ON_START: "1"
       DATABASE_URL_OWNER: postgres://app_owner:${APP_OWNER_PASSWORD}@db:5432/bokforing
@@ -32,8 +36,10 @@ services:
       FORTNOX_CLIENT_ID: ${FORTNOX_CLIENT_ID:-}
       FORTNOX_CLIENT_SECRET: ${FORTNOX_CLIENT_SECRET:-}
       FORTNOX_REDIRECT_URI: ${FORTNOX_REDIRECT_URI:-}
+      FORTNOX_SERVICE_ACCOUNT: ${FORTNOX_SERVICE_ACCOUNT:-}
       LLM_PROVIDER: ${LLM_PROVIDER:-}
       LLM_MODEL: ${LLM_MODEL:-claude-opus-5-5}
+      LLM_EFFORT: ${LLM_EFFORT:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       SECURE_COOKIES: ${SECURE_COOKIES:-1}
       LEDGER: ${LEDGER:-}
@@ -43,6 +49,25 @@ services:
     volumes:
       - documents:/data/documents
 
+  # Https med certifikat från Let's Encrypt. Kräver att DOMAIN pekar på servern.
+  caddy:
+    image: caddy:2
+    profiles: ["https"]
+    restart: unless-stopped
+    depends_on: [app]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN:-}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
 volumes:
   pgdata:
   documents:
+  caddy_data:
+  caddy_config:

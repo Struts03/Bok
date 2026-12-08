@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# Kommandot bok på servern. Kör `bok hjälp`.
+set -euo pipefail
+umask 077
+B=${BOK_DIR:-/opt/bok/backend}
+cd "$B"
+dc() { docker compose --profile https "$@"; }
+get() { grep -m1 "^$1=" .env | cut -d= -f2- | sed "s/^'\(.*\)'$/\1/"; }
+# Sätter en rad i .env. Värdet skrivs inom enkla citattecken så att $ och andra tecken inte tolkas.
+put() {
+  case "$2" in *"'"*|*$'\n'*) echo "Värdet får inte innehålla ' eller radbrytning" >&2; exit 1 ;; esac
+  K="$1" V="$2" awk 'BEGIN{k=ENVIRON["K"]; v=ENVIRON["V"]; if (v != "") v="\x27" v "\x27"}
+    index($0, k "=") == 1 {print k "=" v; f=1; next} {print} END{if (!f) print k "=" v}' .env > .env.ny
+  mv .env.ny .env
+}
+url() { echo "https://$(get DOMAIN)"; }
+
+case "${1:-hjälp}" in
+  status)
+    dc ps
+    echo "Adress: $(url)"
+    curl -fsS --max-time 5 "$(url)/health" >/dev/null && echo "Svarar: ja" || echo "Svarar: nej (certifikatet kan ta en minut första gången)"
+    ;;
+  logg) dc logs -f --tail 200 "${2:-app}" ;;
+  fortnox)
+    echo "Uppgifterna från din app i Fortnox utvecklarportal. Hemligheten visas inte när du skriver."
+    read -rp "Client ID: " id
+    read -rsp "Client Secret: " sec; echo
+    read -rp "Koppla som servicekonto? (j/n) [j]: " sa
+    [ -n "$id" ] && [ -n "$sec" ] || { echo "Båda behövs" >&2; exit 1; }
+    put FORTNOX_CLIENT_ID "$id"
+    put FORTNOX_CLIENT_SECRET "$sec"
+    case "${sa:-j}" in n|N|nej) put FORTNOX_SERVICE_ACCOUNT "" ;; *) put FORTNOX_SERVICE_ACCOUNT 1 ;; esac
+    dc up -d app
+    echo "Sparat. Redirect-URI att ange i Fortnox: $(get FORTNOX_REDIRECT_URI)"
+    ;;
+  anthropic)
+    read -rsp "Anthropic API-nyckel (visas inte): " key; echo
+    [ -n "$key" ] || exit 1
+    put ANTHROPIC_API_KEY "$key"
+    put LLM_PROVIDER anthropic
+    dc up -d app
+    echo "Sparat. Foton och svårlästa underlag tolkas nu också av Claude."
+    ;;
+  bolag)
+    shift
+    [ $# -gt 0 ] || { echo 'Användning: bok bolag --bolag "Mitt AB" --orgnr 559xxx-xxxx --namn "Namn" --epost du@exempel.se --gräns 0' >&2; exit 1; }
+    dc exec app node --import tsx src/scripts/setup.ts "$@"
+    ;;
+  doman)
+    [ -n "${2:-}" ] || { echo "Användning: bok doman bok.exempel.se" >&2; exit 1; }
+    put DOMAIN "$2"
+    put FORTNOX_REDIRECT_URI "https://$2/oauth/fortnox/callback"
+    dc up -d
+    echo "Klart. Ändra redirect-URI i Fortnox till https://$2/oauth/fortnox/callback"
+    ;;
+  backup)
+    d=/var/backups/bok; t=$(date +%F-%H%M); mkdir -p "$d"
+    dc exec -T db pg_dump -U postgres -Fc bokforing > "$d/db-$t.dump"
+    dc exec -T app tar -C /data -cz documents > "$d/underlag-$t.tgz"
+    cp .env "$d/env-$t"
+    find "$d" -type f -mtime +14 -delete
+    echo "$(date -Is) backup klar: $(du -sh "$d" | cut -f1) i $d"
+    ;;
+  aterstall)
+    f=${2:-}; [ -f "$f" ] || { echo "Användning: bok aterstall /var/backups/bok/db-<datum>.dump" >&2; exit 1; }
+    read -rp "Databasen ersätts med $f. Skriv JA för att fortsätta: " ok; [ "$ok" = JA ] || exit 1
+    dc stop app
+    dc exec -T db pg_restore -U postgres -d bokforing --clean --if-exists < "$f"
+    dc up -d app
+    ;;
+  uppdatera)
+    git -C /opt/bok pull --ff-only
+    dc up -d --build
+    ;;
+  *)
+    cat <<H
+bok status            Visar om allt kör och adressen
+bok logg [app|db|caddy]   Följer loggen
+bok fortnox           Matar in Client ID och Client Secret (hemligheten visas inte)
+bok anthropic         Matar in API-nyckel och slår på tolkning med Claude
+bok bolag --bolag "Mitt AB" --orgnr 559xxx-xxxx --namn "Namn" --epost du@exempel.se --gräns 0
+                      Lägger upp ditt bolag och din inloggning
+bok doman <namn>      Byter till egen domän (A-post först)
+bok backup            Backup nu (görs också varje natt, sparas 14 dagar i /var/backups/bok)
+bok aterstall <fil>   Läser tillbaka en databasbackup
+bok uppdatera         Hämtar senaste koden och startar om
+H
+    ;;
+esac

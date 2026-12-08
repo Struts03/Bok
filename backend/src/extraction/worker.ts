@@ -61,7 +61,16 @@ export class ExtractionWorker {
       );
       if (!r.rows[0]) return null;
       const c = (await tx.query('SELECT name, orgnr FROM clients WHERE id = $1', [clientId])).rows[0];
-      return { ...r.rows[0], clientName: c.name as string, clientOrgnr: c.orgnr as string };
+      // Konton bolaget redan använt, ur historiken och det Bok själv bokfört. Gör kontoförslagen konsekventa.
+      const known = (await tx.query(
+        `SELECT account, count(*)::int AS count, (array_agg(name ORDER BY at DESC))[1] AS example FROM (
+           SELECT account, supplier_name AS name, doc_date::timestamptz AS at FROM ledger_history WHERE account IS NOT NULL
+           UNION ALL
+           SELECT (p.lines->0->>'account')::int, i.supplier_name, i.invoice_date::timestamptz FROM invoices i
+             JOIN proposals p ON p.invoice_id = i.id WHERE i.status = 'booked' AND jsonb_array_length(p.lines) > 0
+         ) x GROUP BY account ORDER BY count DESC LIMIT 30`,
+      )).rows as Array<{ account: number; count: number; example: string }>;
+      return { ...r.rows[0], clientName: c.name as string, clientOrgnr: c.orgnr as string, known };
     });
     if (!doc) return { status: 'skipped' };
 
@@ -69,7 +78,7 @@ export class ExtractionWorker {
     try {
       const bytes = await this.store.get(doc.storage_key);
       report = await extractDocument({ mime: doc.mime, bytes }, {
-        llm: this.o.llm, ocr: this.o.ocr, clientName: doc.clientName, clientOrgnr: doc.clientOrgnr, requireTwoMethods: this.o.requireTwoMethods,
+        llm: this.o.llm, ocr: this.o.ocr, clientName: doc.clientName, clientOrgnr: doc.clientOrgnr, knownAccounts: doc.known, requireTwoMethods: this.o.requireTwoMethods,
       });
     } catch (e) {
       return this.fail(documentId, clientId, doc.extraction_attempts, e as Error);
@@ -90,6 +99,9 @@ export class ExtractionWorker {
 
     try {
       const reg = await registerInvoice(this.db, clientId, documentId, { ...report.facts, channel: doc.channel, fields: [] }, report.sources, this.o.actor);
+      if (!reg.duplicate && report.account) {
+        await withClients(this.db, [clientId], (tx) => tx.query('UPDATE invoices SET account_suggestion = $2 WHERE id = $1', [reg.invoiceId, JSON.stringify(report.account)]));
+      }
       // Ett nytt försök efter ett fel i beslutssteget hittar sin egen faktura som "dubblett". Den ska beslutas, inte hoppas över.
       const own = await withClients(this.db, [clientId], async (tx) =>
         (await tx.query('SELECT document_id, status FROM invoices WHERE id = $1', [reg.invoiceId])).rows[0]);

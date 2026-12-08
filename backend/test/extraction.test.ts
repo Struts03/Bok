@@ -205,13 +205,14 @@ describe('tolkningen i hela flödet', () => {
   let store: LocalDocumentStore;
   let ledger: FakeLedger;
 
-  beforeEach(async () => {
+  async function resetAll() {
     if (db) await db.end();
     if (owner) await owner.end();
     ({ db, owner } = await resetDb());
     store = await tempStore();
     ledger = new FakeLedger();
-  });
+  }
+  beforeEach(resetAll);
   afterAll(async () => {
     await db?.end();
     await owner?.end();
@@ -246,6 +247,45 @@ describe('tolkningen i hela flödet', () => {
     const file = await app.inject({ method: 'GET', url: `/clients/${IDS.alfa}/documents/${r.json().documentId}/file`, headers: as(IDS.erik) });
     expect(file.headers['content-type']).toBe('application/pdf');
     expect(file.rawPayload.subarray(0, 5).toString()).toBe('%PDF-');
+  });
+
+  it('utan regel fyller Claudes kontoförslag i konteringen, och ett klick bokför', async () => {
+    const llm = new FakeLlm({ ...llmAnswer(), account: { account: 6540, name: 'IT-tjänster', reason: 'Månadsavgift för drift.', certainty: 'high' } });
+    await owner.query(`INSERT INTO ledger_history (client_id, source, external_id, kind, supplier_name, doc_date, currency, total_ore, vat_ore, account, vat_rate)
+      VALUES ('${IDS.alfa}', 'fortnox', 'V1', 'voucher', 'Kortköp MOLNET', '2026-05-01', 'SEK', 12500, 2500, 6540, 25)`);
+    const extraction = new ExtractionWorker(db, store, () => ledger, { llm });
+    const app = buildApp({ devAuth: true, db, store, ledgerFor: () => ledger, stateSecret: 's', extraction });
+    const r = await upload(app, await invoicePdf(), '?extract=now');
+    expect(r.json().extraction.outcome).toBe('consultant');
+    expect(r.json().extraction.reasons).toContain('NO_RULE');
+    expect(llm.calls[0]!.knownAccounts).toEqual([{ account: 6540, count: 1, example: 'Kortköp MOLNET' }]);
+
+    const t = (await app.inject({ method: 'GET', url: `/clients/${IDS.alfa}/invoices/${r.json().extraction.invoiceId}`, headers: as(IDS.erik) })).json();
+    expect(t.invoice.account_suggestion).toMatchObject({ account: 6540, certainty: 'high' });
+    expect(t.proposals.at(-1).lines[0]).toMatchObject({ account: 6540 });
+    // Som granskningsvyn gör: leverantören läggs upp, beslutet körs igen och förslaget godkänns.
+    const invId = r.json().extraction.invoiceId;
+    await app.inject({ method: 'POST', url: `/clients/${IDS.alfa}/suppliers`, headers: as(IDS.erik), payload: { name: t.invoice.supplier_name, orgnr: t.invoice.supplier_orgnr, bankgiro: t.invoice.bankgiro } });
+    await app.inject({ method: 'POST', url: `/clients/${IDS.alfa}/invoices/${invId}/redecide`, headers: as(IDS.erik) });
+    const t2 = (await app.inject({ method: 'GET', url: `/clients/${IDS.alfa}/invoices/${invId}`, headers: as(IDS.erik) })).json();
+    const p = t2.proposals.at(-1);
+    expect(p.lines[0]).toMatchObject({ account: 6540 });
+    const ok = await app.inject({ method: 'POST', url: `/clients/${IDS.alfa}/proposals/${p.id}/approve`, headers: as(IDS.erik), payload: { expectedVersion: t2.invoice.version } });
+    expect(ok.statusCode).toBe(200);
+    await new OutboxWorker(db, () => ledger, store, { reconcileGraceMs: 0 }).runOnce();
+    expect(ledger.invoices[0]).toMatchObject({ booked: true });
+  });
+
+  it('ett osäkert eller orimligt kontoförslag fylls inte i', async () => {
+    for (const account of [{ account: 6072, name: 'Representation', reason: 'Middag.', certainty: 'low' as const }, { account: 1930, name: 'Bank', reason: 'x', certainty: 'high' as const }]) {
+      await resetAll();
+      const extraction = new ExtractionWorker(db, store, () => ledger, { llm: new FakeLlm({ ...llmAnswer(), account }) });
+      const app = buildApp({ devAuth: true, db, store, ledgerFor: () => ledger, stateSecret: 's', extraction });
+      const r = await upload(app, await invoicePdf(), '?extract=now');
+      const t = (await app.inject({ method: 'GET', url: `/clients/${IDS.alfa}/invoices/${r.json().extraction.invoiceId}`, headers: as(IDS.erik) })).json();
+      expect(t.proposals.at(-1).lines).toEqual([]);
+      expect(t.invoice.account_suggestion?.account ?? null).toBe(account.certainty === 'low' ? 6072 : null);
+    }
   });
 
   it('utan LLM går fakturan till granskning, aldrig automatiskt', async () => {

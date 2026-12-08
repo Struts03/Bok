@@ -1,7 +1,7 @@
 /**
  * Hela tolkningen av ett underlag: textlager, regler, LLM och avstämning.
  */
-import { LlmRefused, llmToMethodResult, type LlmExtractor } from './llm.js';
+import { LlmRefused, llmToMethodResult, type AccountSuggestion, type LlmExtractor, type LlmInput } from './llm.js';
 import { parseOcr, type Ocr } from './ocr.js';
 import { reconcile, type ExtractionOutcome } from './reconcile.js';
 import { parseWithRules } from './rules.js';
@@ -17,6 +17,7 @@ export interface ExtractOptions {
   ocr?: Ocr;
   clientOrgnr?: string;
   clientName?: string;
+  knownAccounts?: LlmInput['knownAccounts'];
   /** Se reconcile. Stäng bara av efter mätning på riktiga underlag. */
   requireTwoMethods?: boolean;
 }
@@ -25,6 +26,8 @@ export type ExtractionReport = ExtractionOutcome & {
   methods: string[];
   pageSizes: Array<{ width: number; height: number }>;
   textChars: number;
+  /** LLM-stegets kontoförslag. Det påverkar inte tolkningen, bara konteringen när regel saknas. */
+  account?: AccountSuggestion | null;
 };
 
 export async function extractDocument(file: { mime: string; bytes: Buffer }, opts: ExtractOptions = {}): Promise<ExtractionReport> {
@@ -41,6 +44,7 @@ export async function extractDocument(file: { mime: string; bytes: Buffer }, opt
   if (layer && !hasText) notes.push('Inget textlager. Troligen inskannad, så inget fält får källa');
 
   const results: MethodResult[] = [];
+  let account: AccountSuggestion | null = null;
   if (hasText) results.push(parseWithRules(layer!, { clientOrgnr: opts.clientOrgnr }));
 
   // Foto eller inskannad PDF: OCR ger ett eget textlager med positioner. Det skickas inte till
@@ -64,10 +68,12 @@ export async function extractDocument(file: { mime: string; bytes: Buffer }, opt
   const readable = hasText || file.mime === 'application/pdf' || file.mime.startsWith('image/');
   if (opts.llm && readable && !(file.mime === 'application/pdf' && !layer)) {
     try {
-      const out = await opts.llm.extract({ file, text: hasText ? layerAsText(layer!) : undefined, clientName: opts.clientName, clientOrgnr: opts.clientOrgnr });
+      const out = await opts.llm.extract({ file, text: hasText ? layerAsText(layer!) : undefined, clientName: opts.clientName, clientOrgnr: opts.clientOrgnr, knownAccounts: opts.knownAccounts });
       // LLM-svarets citat kontrolleras mot textlagret, eller mot OCR-lagret för foton. LLM:en har
       // inte sett OCR-texten, så ett citat som hittas där är en oberoende bekräftelse.
-      results.push(llmToMethodResult(out, hasText ? layer : ocrLayer));
+      const { account: a, ...res } = llmToMethodResult(out, hasText ? layer : ocrLayer);
+      results.push(res);
+      account = a;
     } catch (e) {
       // Avböjt svar är ett besked, inte ett tillfälligt fel. Allt annat får workern försöka igen med.
       if (!(e instanceof LlmRefused)) throw e;
@@ -75,7 +81,7 @@ export async function extractDocument(file: { mime: string; bytes: Buffer }, opt
     }
   }
 
-  const meta = { methods: results.map((r) => r.method), pageSizes: (hasText ? layer?.pages : ocrLayer?.pages ?? layer?.pages) ?? [], textChars: layer?.charCount ?? 0 };
+  const meta = { account, methods: results.map((r) => r.method), pageSizes: (hasText ? layer?.pages : ocrLayer?.pages ?? layer?.pages) ?? [], textChars: layer?.charCount ?? 0 };
   if (!results.length) {
     const reason = file.mime === 'application/pdf' && layer
       ? 'Inskannad PDF utan läsbar text, och varken OCR eller LLM gav något'

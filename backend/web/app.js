@@ -93,6 +93,7 @@ const cardName = (k) => (k.last4 ? `${k.name} ····${k.last4}` : k.name);
 const payOptions = (cards, bankLabel = 'Företagskortet') => [['bank', bankLabel], ...cards.filter((k) => k.active !== false).map((k) => [`kort:${k.id}`, cardName(k)]), ['own_money', 'Utlägg, egna pengar']];
 const payValue = (paidWith, cardId) => (paidWith === 'own_money' ? 'own_money' : cardId ? `kort:${cardId}` : 'bank');
 const payBody = (v) => (v === 'own_money' ? { paidWith: 'own_money', cardId: null } : v.startsWith('kort:') ? { paidWith: 'company_card', cardId: v.slice(5) } : { paidWith: 'company_card', cardId: null });
+const CERT = { high: 'säkert', medium: 'ganska säkert', low: 'osäkert' };
 const ERRKIND = { account: 'Fel konto', amount: 'Fel belopp', vat: 'Fel moms', date: 'Fel datum', supplier: 'Fel leverantör', not_accounting: 'Inte ett underlag', duplicate: 'Dubblett', other: 'Annat' };
 const CHANNEL = { upload: 'Uppladdat', photo: 'Foto', email: 'E-post', peppol: 'E-faktura' };
 const KIND = { invoice: 'Faktura', credit_note: 'Kreditfaktura', receipt: 'Kvitto' };
@@ -345,6 +346,8 @@ async function viewInvoice(clientId, id) {
   const checks = (p?.checks || []).slice().sort((a, b) => ({ fail: 0, warn: 1, ok: 2 })[a.level] - ({ fail: 0, warn: 1, ok: 2 })[b.level]);
   const okCount = checks.filter((c) => c.level === 'ok').length;
   const lines = p?.lines || [];
+  // Kontoförslaget visas bara när fakturan saknar regel.
+  const sug = !p?.rule_version && inv.account_suggestion ? inv.account_suggestion : null;
   const reviewable = inv.status === 'awaiting_review';
   const decidable = ['awaiting_review', 'awaiting_customer', 'blocked', 'extracted'].includes(inv.status);
   const booking = t.bookings[t.bookings.length - 1];
@@ -367,11 +370,12 @@ async function viewInvoice(clientId, id) {
         <div class="card"><div class="sect" style="margin:0 0 6px"><h2 style="margin:0">Utläst ur underlaget</h2><span class="small mut">Peka på ett fält för att se var det står</span></div>
           <div id="flds">${fieldRows(t.fields, inv.currency, inv.kind)}</div></div>
 
-        <div class="card"><h2>Kontering</h2>
+        <div class="${sug ? 'aic' : 'card'}"><h2 ${sug ? new Raw('style="margin:0"') : ''}>Kontering</h2>
+          ${sug ? h`<div class="small"><span class="spark">✦ Förslag från Claude</span> · ${CERT[sug.certainty] || ''}<div style="margin-top:4px"><b style="font-weight:500">${sug.account} ${sug.name}</b>. ${sug.reason}</div></div>` : ''}
           ${lines.length ? h`<table class="ver"><thead><tr><th>Konto</th><th class="num">Debet</th><th class="num">Kredit</th></tr></thead>
             <tbody>${lines.map((l) => h`<tr><td>${l.account}</td><td class="num">${l.debitOre ? kr.format(l.debitOre / 100) : ''}</td><td class="num">${l.creditOre ? kr.format(l.creditOre / 100) : ''}</td></tr>`)}</tbody></table>
-            <div class="small mut" style="margin-top:6px">${p.rule_version ? `Från leverantörens regel, version ${p.rule_version} (${MODE[p.rule_mode] || p.rule_mode})` : ''}</div>`
-          : h`<p class="mut small" style="margin:0">Ingen regel för leverantören. Ange kostnadskonto när du godkänner.</p>`}
+            <div class="small mut" style="margin-top:6px">${p.rule_version ? `Från leverantörens regel, version ${p.rule_version} (${MODE[p.rule_mode] || p.rule_mode})` : sug ? 'Ingen regel för leverantören än. Godkänner du bokförs förslaget. När tre underlag godkänts på samma konto föreslår Bok en regel, och då går resten automatiskt.' : ''}</div>`
+          : h`<p class="mut small" style="margin:0">${sug ? `Claude är osäker, så inget konto är ifyllt. Ange kostnadskonto när du godkänner, till exempel ${sug.account} om förslaget stämmer.` : 'Ingen regel för leverantören. Ange kostnadskonto när du godkänner.'}</p>`}
           ${reviewable ? h`<div class="acts" style="margin-top:14px">
             <label class="f" style="width:150px">Kostnadskonto<input class="in" id="acct" inputmode="numeric" placeholder="${lines[0]?.account ?? 't.ex. 6110'}"></label>
             ${inv.kind === 'receipt' ? h`<label class="f" style="width:190px">Betalt med<select class="in" id="paid">${payOptions(usedCard ? cards : cards.filter((k) => k.active)).map(([v, l]) => h`<option value="${v}" ${v === payValue(inv.paid_with, inv.card_id) ? new Raw('selected') : ''}>${l}</option>`)}</select></label>` : ''}
@@ -406,7 +410,20 @@ async function viewInvoice(clientId, id) {
   const approve = () => act('approve', async () => {
     const a = $('#acct')?.value.trim();
     const pw = $('#paid')?.value;
-    const res = await api('POST', `/clients/${clientId}/proposals/${p.id}/approve`, { expectedVersion: inv.version, ...(a ? { account: Number(a) } : {}), ...(pw && pw !== payValue(inv.paid_with, inv.card_id) ? payBody(pw) : {}) });
+    let prop = p, ver = inv.version;
+    // Ny leverantör på en faktura: läggs upp i samma steg, efter kontroll av uppgifterna och bankgirot.
+    if (inv.kind !== 'receipt' && !inv.supplier_id) {
+      const r = await ask({ title: `Ny leverantör: ${inv.supplier_name}`, text: 'Leverantören läggs upp och fakturan bokförs. Kontrollera uppgifterna mot fakturan, särskilt bankgirot: det är dit betalningarna går.', ok: 'Lägg upp och bokför', fields: [
+        { name: 'name', label: 'Namn', value: inv.supplier_name, required: true }, { name: 'orgnr', label: 'Org.nr', value: inv.supplier_orgnr, required: true },
+        { name: 'bankgiro', label: 'Bankgiro', value: inv.bankgiro ?? '' }] });
+      if (!r) return;
+      await api('POST', `/clients/${clientId}/suppliers`, { name: r.name, orgnr: r.orgnr, ...(r.bankgiro ? { bankgiro: r.bankgiro } : {}) });
+      await api('POST', `/clients/${clientId}/invoices/${id}/redecide`);
+      const t2 = await api('GET', `/clients/${clientId}/invoices/${id}`);
+      if (t2.invoice.status !== 'awaiting_review') { toast('Leverantören är upplagd.'); await refreshMe(); route(); return; }
+      prop = t2.proposals[t2.proposals.length - 1]; ver = t2.invoice.version;
+    }
+    const res = await api('POST', `/clients/${clientId}/proposals/${prop.id}/approve`, { expectedVersion: ver, ...(a ? { account: Number(a) } : {}), ...(pw && pw !== payValue(inv.paid_with, inv.card_id) ? payBody(pw) : {}) });
     toast(a && lines[0] && Number(a) !== lines[0].account ? `Godkänd med konto ${a}. Ändringen är noterad för regelgranskning.` : 'Godkänd. Bokförs nu.');
     if (res.suggestedRule) toast(`Tredje gången på samma konto: en regel för ${inv.supplier_name} är föreslagen.`, { label: 'Visa', run: () => go(`#/k/${clientId}/leverantorer`) });
     await refreshMe(); go('#/');

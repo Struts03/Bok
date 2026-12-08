@@ -175,14 +175,17 @@ export async function propose(db: Db, ledger: LedgerPort, clientId: string, invo
       supplierMedianOre: median != null ? Number(median) : null, minFieldConfidence: 0.9,
     };
     const d = decide(facts, ctx);
-    const lines = rule && facts.currency === 'SEK' && facts.vatRates.length <= 1 ? linesFor(facts, rule.account, await receiptCreditAccount(tx, client, inv.paid_with, inv.card_id)) : [];
+    // Utan regel: tolkningens kontoförslag fylls i, om det inte är osäkert. Utfallet blir ändå granskning (NO_RULE).
+    const suggested = !rule && inv.account_suggestion && inv.account_suggestion.certainty !== 'low' ? Number(inv.account_suggestion.account) : null;
+    const account = rule?.account ?? suggested;
+    const lines = account && facts.currency === 'SEK' && facts.vatRates.length <= 1 ? linesFor(facts, account, await receiptCreditAccount(tx, client, inv.paid_with, inv.card_id)) : [];
     const p = await tx.query(
       'INSERT INTO proposals (client_id, invoice_id, rule_version_id, lines, checks, outcome, reasons) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id',
       [clientId, invoiceId, rule?.id ?? null, JSON.stringify(lines), JSON.stringify(d.checks), d.outcome, d.reasons],
     );
     const proposalId = p.rows[0].id as string;
     await tx.query('UPDATE invoices SET status = $2, supplier_id = $3, version = version + 1 WHERE id = $1', [invoiceId, STATUS_BY_OUTCOME[d.outcome], supplier?.id ?? null]);
-    await audit(tx, { clientId, actor, entity: 'invoice', entityId: invoiceId, action: `decision:${d.outcome}`, data: { proposalId, reasons: d.reasons, ruleVersion: rule?.version } });
+    await audit(tx, { clientId, actor, entity: 'invoice', entityId: invoiceId, action: `decision:${d.outcome}`, data: { proposalId, reasons: d.reasons, ruleVersion: rule?.version, ...(suggested && !rule ? { suggestedAccount: suggested } : {}) } });
     if (d.outcome === 'ask_customer') {
       await ensureQuestion(tx, clientId, invoiceId, inv.document_id, questionForChecks(d.checks), actor);
     }

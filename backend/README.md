@@ -23,7 +23,7 @@ npm start              # API på :3000, tolkning och utkorg var 2:a sekund
 ```
 
 ```bash
-npm test               # 175 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik och API
+npm test               # 177 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik och API
 ```
 
 Testerna behöver databasen `bokforing_test` och rollerna `app_owner` (ägare) och `app_user` (appen). Se `test/helpers.ts`.
@@ -118,6 +118,10 @@ En automatiskt bokad faktura kan markeras **Bokades fel** med typ av fel och en 
 ## Regler som lär sig
 
 När en konsult godkänner samma leverantör på samma konto för tredje gången, och leverantören saknar regel, föreslås en regel med det kontot, momssatsen och en gräns på det största beloppet hittills plus en fjärdedel. Förslaget bokför inget automatiskt förrän det godkänts.
+
+## Kontoförslag för nya leverantörer
+
+När en leverantör saknar regel föreslår LLM-steget kostnadskonto i BAS i samma anrop som läser underlaget, med kontonamn, en motivering och hur säkert förslaget är. Bolagets tidigare konton (historiken från Fortnox och det Bok bokfört) skickas med, så att liknande köp hamnar på samma konto. Förslaget fylls i konteringen och syns i granskningen. Det bokför aldrig något själv: utfallet är granskning tills leverantören har en godkänd regel. Osäkra förslag, och konton som inte är kostnader eller tillgångar (1100–1499, 4000–7999), fylls inte i. Är leverantören ny läggs den upp i samma steg som godkännandet, efter att uppgifterna och bankgirot kontrollerats.
 
 ## Lär av Fortnox
 

@@ -229,21 +229,42 @@ export interface BankRule {
   approved: boolean;
 }
 
+/** Kreditkort vars faktura betalas från företagskontot. Mönstret är texten på bankens utdrag. */
+export interface CardToPay { cardId: string; pattern: string }
+
+/** Betalning av kortfakturan som redan bokförts från företagskontot. */
+export interface CardPaymentMade { bankTransactionId: string; amountOre: number; date: string }
+
 export type BankMatch =
   | { kind: 'supplier_payment'; invoiceId: string; sure: boolean; why: string }
+  | { kind: 'card_payment'; cardId: string; bankTransactionId?: string; sure: boolean; why: string }
   | { kind: 'receipt'; invoiceId: string; sure: boolean; why: string }
   | { kind: 'rule'; ruleId: string; sure: boolean; why: string }
   | { kind: 'none'; why: string };
 
 /** Antal dagar ett kortköp kan dras efter kvittots datum. */
 export const CARD_DELAY_DAYS = 7;
+/** Inbetalningen syns på kortets utdrag från två dagar före till tio dagar efter betalningen från banken. */
+export const CARD_PAYMENT_DAYS = { before: 2, after: 10 };
+
+export interface MatchContext {
+  payables: OpenPayable[];
+  receipts: OpenCardReceipt[];
+  rules: BankRule[];
+  /** Företagskontot: kreditkort vars faktura kan betalas härifrån. */
+  cardsToPay?: CardToPay[];
+  /** Kortets utdrag: betalningar till kortet som bokförts från företagskontot. */
+  cardPaymentsMade?: CardPaymentMade[];
+  /** Satt när raden kommer från ett kortutdrag. */
+  cardId?: string;
+}
 
 /**
  * Hittar vad en bankrad motsvarar. "sure" betyder att den kan hanteras utan människa
  * (om övriga villkor som beloppsgräns tillåter). Hellre ingen träff än en gissning:
  * flera möjliga kandidater ger alltid granskning.
  */
-export function matchBankLine(l: BankLine, c: { payables: OpenPayable[]; receipts: OpenCardReceipt[]; rules: BankRule[] }): BankMatch {
+export function matchBankLine(l: BankLine, c: MatchContext): BankMatch {
   if (l.amountOre < 0) {
     const amount = -l.amountOre;
     // 1. Betalning av leverantörsfaktura. OCR eller fakturanummer i referensen är säkrast.
@@ -253,6 +274,11 @@ export function matchBankLine(l: BankLine, c: { payables: OpenPayable[]; receipt
     if (byRef.length === 1) return { kind: 'supplier_payment', invoiceId: byRef[0]!.invoiceId, sure: true, why: 'Samma belopp och OCR/fakturanummer' };
     const byName = sameAmount.filter((p) => nameMatches(l.text, p.supplierName));
     if (byName.length === 1) return { kind: 'supplier_payment', invoiceId: byName[0]!.invoiceId, sure: true, why: 'Samma belopp och leverantörens namn i banktexten' };
+    // Betalning av kreditkortets faktura: en överföring till kortets skuldkonto.
+    const text = `${l.text} ${l.reference ?? ''}`.toUpperCase();
+    const cards = (c.cardsToPay ?? []).filter((k) => text.includes(k.pattern.toUpperCase()));
+    if (cards.length === 1) return { kind: 'card_payment', cardId: cards[0]!.cardId, sure: true, why: `Kortfakturan ("${cards[0]!.pattern}" i banktexten)` };
+    if (cards.length > 1) return { kind: 'none', why: 'Flera kort passar banktexten' };
     // 2. Kortköp med kvitto.
     const rec = c.receipts.filter((r) => r.totalOre === amount && daysBetween(r.date, l.date) >= 0 && daysBetween(r.date, l.date) <= CARD_DELAY_DAYS);
     const recByName = rec.filter((r) => nameMatches(l.text, r.supplierName));
@@ -267,7 +293,23 @@ export function matchBankLine(l: BankLine, c: { payables: OpenPayable[]; receipt
     if (recByName.length > 1 || rec.length > 1) return { kind: 'none', why: 'Flera kvitton passar' };
     return { kind: 'none', why: 'Inget underlag hittat' };
   }
-  return ruleFor(l, c.rules) ?? { kind: 'none', why: 'Inbetalning utan regel' };
+  // Kortets utdrag: inbetalningen från företagskontot är redan bokförd där.
+  if (c.cardId) {
+    const pays = (c.cardPaymentsMade ?? []).filter((p) => p.amountOre === l.amountOre
+      && daysBetween(p.date, l.date) >= -CARD_PAYMENT_DAYS.before && daysBetween(p.date, l.date) <= CARD_PAYMENT_DAYS.after);
+    if (pays.length === 1) return { kind: 'card_payment', cardId: c.cardId, bankTransactionId: pays[0]!.bankTransactionId, sure: true, why: 'Betalningen från företagskontot, samma belopp' };
+    if (pays.length > 1) return { kind: 'none', why: 'Flera betalningar från företagskontot passar' };
+  }
+  return ruleFor(l, c.rules) ?? { kind: 'none', why: c.cardId ? 'Återbetalning eller inbetalning utan motsvarande betalning från företagskontot' : 'Inbetalning utan regel' };
+}
+
+/** Kontering när kortfakturan betalas: kortets skuldkonto mot banken. */
+export function cardPaymentLines(amountOre: number, bankAccount: number, cardAccount: number): VoucherLine[] {
+  if (amountOre >= 0) throw new Error('En betalning till kortet är pengar ut från banken');
+  return [
+    { account: cardAccount, debitOre: -amountOre, creditOre: 0 },
+    { account: bankAccount, debitOre: 0, creditOre: -amountOre },
+  ];
 }
 
 function ruleFor(l: BankLine, rules: BankRule[]): BankMatch | null {

@@ -92,6 +92,7 @@ Under **Bank** läser du in kontoutdraget från internetbanken, helst som camt.0
 
 - Betalningar av bokförda fakturor registreras i Fortnox.
 - Kortköp kopplas till sina kvitton.
+- Har bolaget ett kreditkort: lägg upp det under **Inställningar → Kort** med skuldkonto (t.ex. 2890) och texten som står på företagskontot när fakturan betalas. Läs in kortets utdrag på kortets flik under Bank.
 - Saknas ett kvitto får du (som kund) en fråga efter fem dagar.
 - När du bokför en avgift eller ränta för hand föreslås en bankregel. När tre rader bokförts likadant kan du godkänna den i ensamläge, och sedan sköts de själva.
 

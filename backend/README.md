@@ -23,7 +23,7 @@ npm start              # API på :3000, tolkning och utkorg var 2:a sekund
 ```
 
 ```bash
-npm test               # 155 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet och API
+npm test               # 162 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet och API
 ```
 
 Testerna behöver databasen `bokforing_test` och rollerna `app_owner` (ägare) och `app_user` (appen). Se `test/helpers.ts`.
@@ -99,6 +99,15 @@ Inte byggt än: inbetalningar matchas inte mot kundfakturor i Fortnox (de går t
   - Adressen kan bytas om den spridits till fel personer.
 
 Mejlen tas emot av `POST /inbound/email` som rått mejl (`message/rfc822`) med `Authorization: Bearer <INBOUND_EMAIL_SECRET>` och mottagaren i `x-bok-to`. `deploy/email-worker.js` är en färdig Cloudflare Email Worker som gör det; se DRIFT.md. Adressens slumpade del gör den svår att gissa, men den som har adressen kan skicka underlag, precis som till en vanlig fakturabrevlåda.
+
+## Kort
+
+Bankkortet dras från företagskontot och bokförs på dess konto (oftast 1930). Under **Inställningar → Kort** läggs fler kort till, framför allt kreditkort med eget skuldkonto (t.ex. 2890):
+
+- Kvittot får kortet som kunden valde i kundappen eller konsulten valde vid godkännandet. Utan val gäller bolagets standardkort, t.ex. för kvitton som kommer via e-post. Köpet krediteras kortets konto.
+- Kortets utdrag läses in under **Bank**, på kortets flik. Köpen kopplas till sina kvitton, och saknas ett kvitto får kunden en fråga som nämner kortet. Kvitton på kreditkortet kopplas aldrig till rader på företagskontot.
+- Kortfakturans betalning känns igen på företagskontot av en text som anges för kortet (t.ex. `EUROCARD`). Den bokförs automatiskt som kortets konto mot banken, utan moms. Beloppsgränsen gäller inte, eftersom det är en flytt mellan egna konton och kortet är upplagt av en människa.
+- Inbetalningen på kortets utdrag kopplas till betalningen från företagskontot (samma belopp, två dagar före till tio dagar efter) och bokförs inte en gång till. En återbetalning utan motsvarande betalning går till granskning.
 
 ## Utfall och fel efter automatik
 

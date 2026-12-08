@@ -6,6 +6,7 @@ import { audit, withClients, type Db, type Tx } from '../db/pool.js';
 import type { LedgerPort } from '../ledger/port.js';
 import type { IntentPayload } from '../outbox/worker.js';
 import type { DocumentStore } from '../storage/documents.js';
+import { assertCard, receiptCreditAccount } from './cards.js';
 import { ensureQuestion, questionForChecks } from './customer.js';
 import { suggestRuleFromHistory } from './rules.js';
 
@@ -35,16 +36,20 @@ export interface IncomingDocument {
   bytes: Buffer;
   /** För kvitton: hur köpet betalades, om uppladdaren sa det. */
   paidWith?: PaidWith;
+  /** Kortet köpet gjordes med, om det inte var bankkortet. */
+  cardId?: string | null;
 }
 
 /** Steg 1: spara originalet. Samma fil två gånger ger samma dokument. */
 export async function registerDocument(db: Db, store: DocumentStore, clientId: string, d: IncomingDocument, actor: string) {
   const { key, sha256 } = await store.put(clientId, d.bytes);
   return withClients(db, [clientId], async (tx) => {
+    if (d.cardId && d.paidWith === 'own_money') throw new NotAllowedError('Ett utlägg betalas inte med företagets kort');
+    const card = await assertCard(tx, d.cardId);
     const ins = await tx.query(
-      `INSERT INTO documents (client_id, sha256, storage_key, filename, mime, size_bytes, channel, paid_with)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (client_id, sha256) DO NOTHING RETURNING id`,
-      [clientId, sha256, key, d.filename, d.mime, d.bytes.length, d.channel, d.paidWith ?? null],
+      `INSERT INTO documents (client_id, sha256, storage_key, filename, mime, size_bytes, channel, paid_with, card_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (client_id, sha256) DO NOTHING RETURNING id`,
+      [clientId, sha256, key, d.filename, d.mime, d.bytes.length, d.channel, card ? 'company_card' : d.paidWith ?? null, card?.id ?? null],
     );
     if (ins.rows[0]) {
       await audit(tx, { clientId, actor, entity: 'document', entityId: ins.rows[0].id, action: 'received', data: { filename: d.filename, sha256 } });
@@ -132,13 +137,16 @@ function rowToFacts(inv: Record<string, any>, fields: Array<{ name: string; conf
 export async function propose(db: Db, ledger: LedgerPort, clientId: string, invoiceId: string, actor: string) {
   const lockedThrough = await ledger.lockedThrough();
   return withClients(db, [clientId], async (tx) => {
-    const inv = (await tx.query("SELECT i.*, to_char(i.invoice_date,'YYYY-MM-DD') AS invoice_date, to_char(i.due_date,'YYYY-MM-DD') AS due_date, d.channel, d.paid_with AS doc_paid_with FROM invoices i JOIN documents d ON d.id = i.document_id WHERE i.id = $1 FOR UPDATE OF i", [invoiceId])).rows[0];
+    const inv = (await tx.query("SELECT i.*, to_char(i.invoice_date,'YYYY-MM-DD') AS invoice_date, to_char(i.due_date,'YYYY-MM-DD') AS due_date, d.channel, d.paid_with AS doc_paid_with, d.card_id AS doc_card_id FROM invoices i JOIN documents d ON d.id = i.document_id WHERE i.id = $1 FOR UPDATE OF i", [invoiceId])).rows[0];
     if (!inv) throw new Error('Fakturan finns inte');
     const client = (await tx.query('SELECT * FROM clients WHERE id = $1', [clientId])).rows[0];
     // Kvitto: betalsättet från uppladdningen, annars bolagets standard.
     if (inv.kind === 'receipt' && !inv.paid_with) {
+      // Sa uppladdaren hur köpet betalades gäller det, och kort utan id är bankkortet.
+      // Annars bolagets standard: betalsätt och standardkort.
       inv.paid_with = inv.doc_paid_with ?? client.receipt_paid_with_default;
-      await tx.query('UPDATE invoices SET paid_with = $2 WHERE id = $1', [invoiceId, inv.paid_with]);
+      inv.card_id = inv.paid_with !== 'company_card' ? null : inv.doc_paid_with ? inv.doc_card_id ?? null : client.default_card_id ?? null;
+      await tx.query('UPDATE invoices SET paid_with = $2, card_id = $3 WHERE id = $1', [invoiceId, inv.paid_with, inv.card_id]);
     }
     const fields = (await tx.query('SELECT name, value, confidence, bbox FROM extracted_fields WHERE invoice_id = $1', [invoiceId])).rows;
     const facts = rowToFacts(inv, fields, inv.channel);
@@ -158,7 +166,7 @@ export async function propose(db: Db, ledger: LedgerPort, clientId: string, invo
       supplierMedianOre: median != null ? Number(median) : null, minFieldConfidence: 0.9,
     };
     const d = decide(facts, ctx);
-    const lines = rule && facts.currency === 'SEK' && facts.vatRates.length <= 1 ? linesFor(facts, rule.account, paymentAccount(client, inv.paid_with)) : [];
+    const lines = rule && facts.currency === 'SEK' && facts.vatRates.length <= 1 ? linesFor(facts, rule.account, await receiptCreditAccount(tx, client, inv.paid_with, inv.card_id)) : [];
     const p = await tx.query(
       'INSERT INTO proposals (client_id, invoice_id, rule_version_id, lines, checks, outcome, reasons) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id',
       [clientId, invoiceId, rule?.id ?? null, JSON.stringify(lines), JSON.stringify(d.checks), d.outcome, d.reasons],
@@ -188,11 +196,6 @@ async function activeRule(tx: Tx, supplierId: string): Promise<RuleVersion | und
   );
   const v = r.rows[0];
   return v ? { id: v.id, version: v.version, account: v.account, vatRate: Number(v.vat_rate), limitOre: v.limit_ore != null ? Number(v.limit_ore) : null, mode: v.mode } : undefined;
-}
-
-/** Kontot som krediteras för ett kvitto. */
-export function paymentAccount(client: { company_card_account: number; own_money_account: number }, paidWith: PaidWith | null | undefined) {
-  return paidWith === 'own_money' ? client.own_money_account : client.company_card_account;
 }
 
 /** Ett kvitto bokas som en verifikation, med originalet bifogat. */
@@ -253,7 +256,7 @@ async function createSupplierInvoiceIntent(tx: Tx, clientId: string, inv: Record
  * Konsulten godkänner ett förslag. expectedVersion skyddar mot att två konsulter
  * beslutar om samma faktura samtidigt. Ett ändrat konto ändrar aldrig regeln.
  */
-export async function approve(db: Db, user: { id: string; name: string }, clientId: string, proposalId: string, opts: { expectedVersion: number; account?: number; paidWith?: PaidWith }) {
+export async function approve(db: Db, user: { id: string; name: string }, clientId: string, proposalId: string, opts: { expectedVersion: number; account?: number; paidWith?: PaidWith; cardId?: string | null }) {
   return withClients(db, [clientId], async (tx) => {
     const p = (await tx.query('SELECT * FROM proposals WHERE id = $1', [proposalId])).rows[0];
     if (!p) throw new Error('Förslaget finns inte');
@@ -272,14 +275,20 @@ export async function approve(db: Db, user: { id: string; name: string }, client
     const supplier = inv.supplier_id ? { id: inv.supplier_id as string } : undefined;
     const receipt = inv.kind === 'receipt';
     const client = (await tx.query('SELECT * FROM clients WHERE id = $1', [clientId])).rows[0];
-    if (receipt && opts.paidWith && opts.paidWith !== inv.paid_with) {
-      inv.paid_with = opts.paidWith;
-      await tx.query('UPDATE invoices SET paid_with = $2 WHERE id = $1', [inv.id, opts.paidWith]);
+    // Betalsätt och kort kan ändras vid godkännandet. cardId null betyder bankkortet.
+    const payChange = receipt && (opts.paidWith !== undefined || opts.cardId !== undefined);
+    if (payChange) {
+      const paidWith = opts.cardId ? 'company_card' : opts.paidWith ?? inv.paid_with;
+      if (opts.cardId && opts.paidWith === 'own_money') throw new NotAllowedError('Ett utlägg betalas inte med företagets kort');
+      const card = opts.cardId !== undefined ? await assertCard(tx, opts.cardId) : undefined;
+      inv.paid_with = paidWith;
+      inv.card_id = paidWith !== 'company_card' ? null : card !== undefined ? card?.id ?? null : inv.card_id;
+      await tx.query('UPDATE invoices SET paid_with = $2, card_id = $3 WHERE id = $1', [inv.id, inv.paid_with, inv.card_id]);
     }
     let lines: VoucherLine[] = p.lines;
     const cost = opts.account ?? (p.lines as VoucherLine[])[0]?.account;
-    if (cost && (opts.account || (receipt && opts.paidWith))) {
-      lines = linesFor({ kind: inv.kind, netOre: Number(inv.net_ore), vatOre: Number(inv.vat_ore), totalOre: Number(inv.total_ore) }, cost, paymentAccount(client, inv.paid_with));
+    if (cost && (opts.account || payChange)) {
+      lines = linesFor({ kind: inv.kind, netOre: Number(inv.net_ore), vatOre: Number(inv.vat_ore), totalOre: Number(inv.total_ore) }, cost, await receiptCreditAccount(tx, client, inv.paid_with, inv.card_id));
     }
     if (opts.account && p.lines[0]?.account && opts.account !== p.lines[0].account) {
       // Signal till regelgranskningen. Regeln själv ändras inte. Utan förslag finns inget att ändra.

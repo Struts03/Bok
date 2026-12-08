@@ -4,13 +4,14 @@
  */
 import { createHash } from 'node:crypto';
 import {
-  bankLines, fingerprints, matchBankLine, nameTokens, parseStatement,
-  type BankLine, type BankMatch, type BankRule, type OpenCardReceipt, type OpenPayable,
+  bankLines, cardPaymentLines, fingerprints, matchBankLine, nameTokens, parseStatement,
+  type BankLine, type BankMatch, type BankRule, type CardPaymentMade, type OpenCardReceipt, type OpenPayable,
 } from '../domain/bank.js';
 import type { VoucherLine } from '../domain/types.js';
 import { assertBalanced } from '../domain/voucher.js';
 import { audit, withClients, type Db, type Tx } from '../db/pool.js';
 import type { IntentPayload } from '../outbox/worker.js';
+import { assertCard, cardLabel } from './cards.js';
 import { ConflictError, NotAllowedError, newMarker } from './invoices.js';
 import { SOLO_MIN_HISTORY } from './rules.js';
 
@@ -19,7 +20,8 @@ const kr = new Intl.NumberFormat('sv-SE', { minimumFractionDigits: 2, maximumFra
 
 /* ---------- Import ---------- */
 
-export async function importStatement(db: Db, user: Actor, clientId: string, f: { filename: string; bytes: Buffer }, opts: { lockedThrough?: string | null; today?: string } = {}) {
+/** Läser in ett kontoutdrag: företagskontots, eller ett kreditkorts när cardId anges. */
+export async function importStatement(db: Db, user: Actor, clientId: string, f: { filename: string; bytes: Buffer }, opts: { lockedThrough?: string | null; today?: string; cardId?: string | null } = {}) {
   let parsed;
   try {
     parsed = parseStatement(f.bytes);
@@ -27,26 +29,28 @@ export async function importStatement(db: Db, user: Actor, clientId: string, f: 
     throw new NotAllowedError((e as Error).message);
   }
   if (parsed.lines.length === 0) throw new NotAllowedError('Filen innehåller inga bokförda transaktioner');
-  const fps = fingerprints(parsed.lines);
+  // Kortets rader får egna fingeravtryck: samma köp kan stå på både kortets och bankens utdrag.
+  const fps = fingerprints(parsed.lines).map((fp) => (opts.cardId ? `kort:${opts.cardId}:${fp}` : fp));
   const sha256 = createHash('sha256').update(f.bytes).digest('hex');
   const result = await withClients(db, [clientId], async (tx) => {
+    const card = await assertCard(tx, opts.cardId, { credit: true });
     const imp = (await tx.query(
-      `INSERT INTO bank_imports (client_id, filename, format, sha256, rows_total, rows_new, rows_skipped, imported_by)
-       VALUES ($1,$2,$3,$4,$5,0,$6,$7) RETURNING id`,
-      [clientId, f.filename, parsed.format, sha256, parsed.lines.length, parsed.skipped.length, user.name],
+      `INSERT INTO bank_imports (client_id, filename, format, sha256, rows_total, rows_new, rows_skipped, imported_by, card_id)
+       VALUES ($1,$2,$3,$4,$5,0,$6,$7,$8) RETURNING id`,
+      [clientId, f.filename, parsed.format, sha256, parsed.lines.length, parsed.skipped.length, user.name, card?.id ?? null],
     )).rows[0].id as string;
     let added = 0;
     for (let i = 0; i < parsed.lines.length; i++) {
       const l = parsed.lines[i]!;
       const r = await tx.query(
-        `INSERT INTO bank_transactions (client_id, import_id, fingerprint, booking_date, amount_ore, text, reference)
-         VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (client_id, fingerprint) DO NOTHING`,
-        [clientId, imp, fps[i], l.date, l.amountOre, l.text.slice(0, 500), l.reference?.slice(0, 140) ?? null],
+        `INSERT INTO bank_transactions (client_id, import_id, fingerprint, booking_date, amount_ore, text, reference, card_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (client_id, fingerprint) DO NOTHING`,
+        [clientId, imp, fps[i], l.date, l.amountOre, l.text.slice(0, 500), l.reference?.slice(0, 140) ?? null, card?.id ?? null],
       );
       added += r.rowCount ?? 0;
     }
     await tx.query('UPDATE bank_imports SET rows_new = $2 WHERE id = $1', [imp, added]);
-    await audit(tx, { clientId, actor: user.name, entity: 'bank_import', entityId: imp, action: 'imported', data: { filename: f.filename, format: parsed.format, total: parsed.lines.length, added, skipped: parsed.skipped.length } });
+    await audit(tx, { clientId, actor: user.name, entity: 'bank_import', entityId: imp, action: 'imported', data: { cardId: card?.id ?? null, filename: f.filename, format: parsed.format, total: parsed.lines.length, added, skipped: parsed.skipped.length } });
     return { importId: imp, format: parsed.format, total: parsed.lines.length, added, duplicates: parsed.lines.length - added, skipped: parsed.skipped };
   });
   const matched = await reconcileBank(db, clientId, 'bankmatchning', opts);
@@ -55,7 +59,7 @@ export async function importStatement(db: Db, user: Actor, clientId: string, f: 
 
 /* ---------- Matchning ---------- */
 
-export interface ReconcileSummary { payments: number; receipts: number; rules: number; questions: number; review: number }
+export interface ReconcileSummary { payments: number; receipts: number; rules: number; cardPayments: number; questions: number; review: number }
 
 /**
  * Går igenom öppna bankrader och gör det som går utan människa. Körs efter import och
@@ -64,12 +68,18 @@ export interface ReconcileSummary { payments: number; receipts: number; rules: n
  */
 export async function reconcileBank(db: Db, clientId: string, actor: string, opts: { lockedThrough?: string | null; today?: string } = {}): Promise<ReconcileSummary> {
   const today = opts.today ?? new Date().toISOString().slice(0, 10);
-  const sum: ReconcileSummary = { payments: 0, receipts: 0, rules: 0, questions: 0, review: 0 };
+  const sum: ReconcileSummary = { payments: 0, receipts: 0, rules: 0, cardPayments: 0, questions: 0, review: 0 };
   await withClients(db, [clientId], async (tx) => {
     const client = (await tx.query('SELECT * FROM clients WHERE id = $1', [clientId])).rows[0];
     if (!client) return;
-    // Ett kvitto som dragits på kortet syns som en egen rad bara om kortet dras från samma konto.
-    const cardOnBank = client.company_card_account === client.bank_account;
+    const cards = new Map<string, Record<string, any>>((await tx.query('SELECT * FROM cards')).rows.map((k) => [k.id, k]));
+    // Ett kvitto syns som en egen rad på företagskontots utdrag bara om kortet dras från det kontot.
+    // Kvitton på ett kreditkort syns i stället på kortets utdrag.
+    const onBank = (cardId: string | null) => {
+      if (!cardId) return client.company_card_account === client.bank_account;
+      const k = cards.get(cardId);
+      return k?.kind === 'debit' && k.account === client.bank_account;
+    };
 
     // Kvitton som avvisats efter matchningen: släpp bankraden igen.
     await tx.query(
@@ -78,11 +88,11 @@ export async function reconcileBank(db: Db, clientId: string, actor: string, opt
     );
 
     const rows = (await tx.query(
-      `SELECT id, to_char(booking_date,'YYYY-MM-DD') AS date, amount_ore, text, reference, status, match,
+      `SELECT id, to_char(booking_date,'YYYY-MM-DD') AS date, amount_ore, text, reference, status, match, card_id,
               EXISTS (SELECT 1 FROM questions q WHERE q.bank_transaction_id = b.id) AS asked
        FROM bank_transactions b
        WHERE status IN ('unmatched','awaiting_customer','awaiting_review') AND decided_by IS NULL
-       ORDER BY booking_date, created_at FOR UPDATE SKIP LOCKED`,
+       ORDER BY card_id IS NOT NULL, booking_date, created_at FOR UPDATE SKIP LOCKED`,
     )).rows;
     if (rows.length === 0) return;
 
@@ -96,11 +106,29 @@ export async function reconcileBank(db: Db, clientId: string, actor: string, opt
       invoiceId: r.id, supplierName: r.supplier_name, invoiceNo: r.invoice_no, ocr: r.ocr, totalOre: Number(r.total_ore),
       invoiceDate: r.invoice_date, dueDate: r.due_date, ledgerRef: r.ledger_ref,
     }));
-    const receipts: OpenCardReceipt[] = cardOnBank ? (await tx.query(
-      `SELECT i.id, i.supplier_name, i.total_ore, to_char(i.invoice_date,'YYYY-MM-DD') AS date
+    const receipts: Array<OpenCardReceipt & { cardId: string | null }> = (await tx.query(
+      `SELECT i.id, i.supplier_name, i.total_ore, to_char(i.invoice_date,'YYYY-MM-DD') AS date, i.card_id
        FROM invoices i WHERE i.kind = 'receipt' AND i.paid_with = 'company_card' AND i.status NOT IN ('rejected','duplicate')
          AND NOT EXISTS (SELECT 1 FROM bank_transactions b WHERE b.invoice_id = i.id)`,
-    )).rows.map((r) => ({ invoiceId: r.id, supplierName: r.supplier_name, totalOre: Number(r.total_ore), date: r.date })) : [];
+    )).rows.map((r) => ({ invoiceId: r.id, supplierName: r.supplier_name, totalOre: Number(r.total_ore), date: r.date, cardId: r.card_id }));
+    const cardsToPay = [...cards.values()].filter((k) => k.kind === 'credit' && k.active && k.payment_pattern)
+      .map((k) => ({ cardId: k.id as string, pattern: k.payment_pattern as string }));
+    // Betalningar till ett kort från företagskontot. Läses när kortets rader står på tur,
+    // efter att företagskontots rader i samma körning har bokats.
+    const paymentsMade = new Map<string, CardPaymentMade[]>();
+    const paymentsTo = async (cardId: string) => {
+      if (!paymentsMade.has(cardId)) {
+        paymentsMade.set(cardId, (await tx.query(
+          `SELECT b.id, b.amount_ore, to_char(b.booking_date,'YYYY-MM-DD') AS date
+           FROM bank_transactions b JOIN booking_intents bi ON bi.bank_transaction_id = b.id AND bi.state <> 'failed'
+           WHERE b.card_id IS NULL AND b.amount_ore < 0
+             AND jsonb_path_exists(bi.payload, '$.voucher.lines[*] ? (@.account == $acct && @.debitOre > 0)', jsonb_build_object('acct', $1::int))
+             AND NOT EXISTS (SELECT 1 FROM bank_transactions x WHERE x.card_id = $2 AND x.status = 'matched' AND x.match->>'bankTransactionId' = b.id::text)`,
+          [cards.get(cardId)!.account, cardId],
+        )).rows.map((r) => ({ bankTransactionId: r.id, amountOre: -Number(r.amount_ore), date: r.date })));
+      }
+      return paymentsMade.get(cardId)!;
+    };
     const rules: BankRule[] = (await tx.query(`SELECT * FROM bank_rules WHERE mode <> 'paused'`)).rows.map((r) => ({
       id: r.id, pattern: r.pattern, direction: r.direction, account: r.account, vatRate: Number(r.vat_rate), mode: r.mode, approved: r.approved_by != null,
     }));
@@ -108,7 +136,12 @@ export async function reconcileBank(db: Db, clientId: string, actor: string, opt
 
     for (const row of rows) {
       const line: BankLine = { date: row.date, amountOre: Number(row.amount_ore), text: row.text, reference: row.reference ?? undefined };
-      const m = matchBankLine(line, { payables, receipts, rules });
+      const card = row.card_id ? cards.get(row.card_id) : undefined;
+      // Kontot pengarna gick från: företagskontot, eller kortets skuldkonto för en rad på kortets utdrag.
+      const sourceAccount: number = card ? card.account : client.bank_account;
+      const m = matchBankLine(line, card
+        ? { payables: [], receipts: receipts.filter((r) => r.cardId === card.id), rules, cardId: card.id, cardPaymentsMade: await paymentsTo(card.id) }
+        : { payables, receipts: receipts.filter((r) => onBank(r.cardId)), rules, cardsToPay });
       const set = (status: string, extra: { invoiceId?: string; ruleId?: string } = {}) => tx.query(
         `UPDATE bank_transactions SET status = $2, match = $3, invoice_id = coalesce($4, invoice_id), bank_rule_id = coalesce($5, bank_rule_id), version = version + 1
          WHERE id = $1 AND (status <> $2 OR match IS DISTINCT FROM $3::jsonb OR $4::uuid IS NOT NULL)`,
@@ -139,9 +172,29 @@ export async function reconcileBank(db: Db, clientId: string, actor: string, opt
       if (m.kind === 'rule' && m.sure && !locked && Math.abs(line.amountOre) <= Number(client.auto_limit_ore)) {
         const rule = rulesById.get(m.ruleId)!;
         await set('planned', { ruleId: rule.id });
-        await planVoucher(tx, clientId, row.id, line, bankLines(line.amountOre, client.bank_account, rule.account, rule.vatRate), client.receipt_series, `Bank: ${line.text}`, null);
+        await planVoucher(tx, clientId, row.id, line, bankLines(line.amountOre, sourceAccount, rule.account, rule.vatRate), client.receipt_series, `${card ? cardLabel(card) : 'Bank'}: ${line.text}`, null);
         await audit(tx, { clientId, actor, entity: 'bank_transaction', entityId: row.id, action: 'booked_by_rule', data: { ruleId: rule.id, pattern: rule.pattern, account: rule.account } });
         sum.rules++;
+        continue;
+      }
+      // Kortfakturan betalas från företagskontot: skulden på kortet flyttas till banken. Ingen
+      // kostnad och ingen moms, och kortet är upplagt av en människa, så beloppsgränsen gäller inte.
+      if (m.kind === 'card_payment' && m.sure && !card && !locked) {
+        const k = cards.get(m.cardId)!;
+        await set('planned');
+        await planVoucher(tx, clientId, row.id, line, cardPaymentLines(line.amountOre, client.bank_account, k.account), client.receipt_series, `Betalning ${cardLabel(k)}`, null);
+        await closeQuestion(tx, clientId, row.id, 'Det var betalningen av kortfakturan.', null);
+        await audit(tx, { clientId, actor, entity: 'bank_transaction', entityId: row.id, action: 'card_payment', data: { cardId: k.id, why: m.why } });
+        sum.cardPayments++;
+        continue;
+      }
+      // Inbetalningen på kortets utdrag: bokförd redan från företagskontot.
+      if (m.kind === 'card_payment' && m.sure && card && m.bankTransactionId) {
+        const list = paymentsMade.get(card.id)!;
+        list.splice(list.findIndex((p) => p.bankTransactionId === m.bankTransactionId), 1);
+        await set('matched');
+        await audit(tx, { clientId, actor, entity: 'bank_transaction', entityId: row.id, action: 'matched_card_payment', data: { bankTransactionId: m.bankTransactionId } });
+        sum.cardPayments++;
         continue;
       }
       // Kortköp utan kvitto: vänta några dagar, fråga sedan kunden. En gång.
@@ -153,7 +206,7 @@ export async function reconcileBank(db: Db, clientId: string, actor: string, opt
         }
         await tx.query(
           'INSERT INTO questions (client_id, bank_transaction_id, text, asked_by) VALUES ($1,$2,$3,$4)',
-          [clientId, row.id, missingReceiptText(line), 'Bok, automatiskt'],
+          [clientId, row.id, missingReceiptText(line, card ? cardLabel(card) : undefined), 'Bok, automatiskt'],
         );
         await set('awaiting_customer');
         await audit(tx, { clientId, actor, entity: 'bank_transaction', entityId: row.id, action: 'asked_for_receipt' });
@@ -171,8 +224,8 @@ export async function reconcileBank(db: Db, clientId: string, actor: string, opt
 const daysBetween = (a: string, b: string) => Math.round((Date.parse(b) - Date.parse(a)) / 86_400_000);
 const fmtDate = (d: string) => new Date(d + 'T12:00:00Z').toLocaleDateString('sv-SE', { day: 'numeric', month: 'long', timeZone: 'UTC' });
 
-export function missingReceiptText(l: BankLine) {
-  return `Vi hittar inget kvitto för ${kr.format(-l.amountOre / 100)} kr den ${fmtDate(l.date)} (${l.text}). Fota kvittot eller ladda upp det här. Var köpet privat, skriv det, så bokför vi det som en skuld till företaget.`;
+export function missingReceiptText(l: BankLine, card?: string) {
+  return `Vi hittar inget kvitto för ${kr.format(-l.amountOre / 100)} kr den ${fmtDate(l.date)} (${card ? `${card}: ` : ''}${l.text}). Fota kvittot eller ladda upp det här. Var köpet privat, skriv det, så bokför vi det som en skuld till företaget.`;
 }
 
 async function closeQuestion(tx: Tx, clientId: string, bankTxId: string, answer: string, documentId: string | null) {
@@ -228,6 +281,8 @@ export async function decideBankTransaction(db: Db, user: Actor, clientId: strin
     if (!['unmatched', 'awaiting_customer', 'awaiting_review'].includes(row.status)) throw new ConflictError('Bankraden är redan avgjord');
     const line: BankLine = { date: row.date, amountOre: Number(row.amount_ore), text: row.text, reference: row.reference ?? undefined };
     const client = (await tx.query('SELECT * FROM clients WHERE id = $1', [clientId])).rows[0];
+    const card = row.card_id ? (await tx.query('SELECT * FROM cards WHERE id = $1', [row.card_id])).rows[0] : undefined;
+    const sourceAccount: number = card ? card.account : client.bank_account;
     if (d.action !== 'ignore' && opts.lockedThrough && line.date <= opts.lockedThrough) {
       throw new NotAllowedError(`Perioden är låst till och med ${opts.lockedThrough}. Bankraden kan inte bokföras där.`);
     }
@@ -240,12 +295,12 @@ export async function decideBankTransaction(db: Db, user: Actor, clientId: strin
     } else if (d.action === 'book') {
       let lines: VoucherLine[];
       try {
-        lines = bankLines(line.amountOre, client.bank_account, d.account, d.vatRate);
+        lines = bankLines(line.amountOre, sourceAccount, d.account, d.vatRate);
       } catch (e) {
         throw new NotAllowedError((e as Error).message);
       }
       await done('planned', { note: d.note });
-      await planVoucher(tx, clientId, id, line, lines, client.receipt_series, `Bank: ${line.text}`, user.id);
+      await planVoucher(tx, clientId, id, line, lines, client.receipt_series, `${card ? cardLabel(card) : 'Bank'}: ${line.text}`, user.id);
     } else {
       const inv = (await tx.query(
         `SELECT i.*, to_char(i.invoice_date,'YYYY-MM-DD') AS invoice_date, bi.ledger_ref->>'givenNumber' AS ledger_ref
@@ -257,6 +312,9 @@ export async function decideBankTransaction(db: Db, user: Actor, clientId: strin
       if ((await tx.query('SELECT 1 FROM bank_transactions WHERE invoice_id = $1', [inv.id])).rowCount) throw new ConflictError('Underlaget är redan kopplat till en annan bankrad');
       if (inv.kind === 'receipt') {
         if (inv.paid_with !== 'company_card') throw new NotAllowedError('Kvittot är bokfört som utlägg. Ändra betalsättet först.');
+        if ((inv.card_id ?? null) !== (row.card_id ?? null)) {
+          throw new NotAllowedError(row.card_id ? `Kvittot är bokfört på ett annat kort än ${cardLabel(card!)}. Ändra kortet på kvittot först.` : 'Kvittot är bokfört på ett annat kort. Ändra kortet på kvittot först.');
+        }
         await done('matched', { invoiceId: inv.id });
         await closeQuestion(tx, clientId, id, 'Kvittot är kopplat till köpet.', inv.document_id);
       } else {
@@ -264,7 +322,7 @@ export async function decideBankTransaction(db: Db, user: Actor, clientId: strin
         await done('planned', { invoiceId: inv.id });
         await planPayment(tx, clientId, id, {
           invoiceId: inv.id, supplierName: inv.supplier_name, invoiceNo: inv.invoice_no, totalOre: Number(inv.total_ore), invoiceDate: inv.invoice_date, ledgerRef: inv.ledger_ref,
-        }, line, client.bank_account, user.id);
+        }, line, sourceAccount, user.id);
       }
     }
     await audit(tx, { clientId, actor: user.name, entity: 'bank_transaction', entityId: id, action: `decided:${d.action}`, data: d });
@@ -343,11 +401,13 @@ export async function pauseBankRule(db: Db, user: Actor, clientId: string, id: s
 
 /* ---------- Läsning ---------- */
 
-export async function bankOverview(db: Db, clientId: string, filter: 'open' | 'all') {
+/** source: 'bank' för företagskontot, ett korts id, eller 'all'. */
+export async function bankOverview(db: Db, clientId: string, filter: 'open' | 'all', source = 'all') {
   return withClients(db, [clientId], async (tx) => {
+    const src = `($2 = 'all' OR ($2 = 'bank' AND b.card_id IS NULL) OR b.card_id::text = $2)`;
     const tr = (await tx.query(
       `SELECT b.id, to_char(b.booking_date,'YYYY-MM-DD') AS date, b.amount_ore, b.text, b.reference, b.status, b.match, b.note, b.version,
-              b.invoice_id, i.kind AS invoice_kind, i.supplier_name, i.invoice_no, r.pattern AS rule_pattern, u.name AS decided_by_name,
+              b.invoice_id, b.card_id, i.kind AS invoice_kind, i.supplier_name, i.invoice_no, r.pattern AS rule_pattern, u.name AS decided_by_name,
               (SELECT state FROM booking_intents bi WHERE bi.bank_transaction_id = b.id ORDER BY created_at DESC LIMIT 1) AS intent_state,
               (SELECT ledger_ref FROM booking_intents bi WHERE bi.bank_transaction_id = b.id ORDER BY created_at DESC LIMIT 1) AS ledger_ref,
               q.text AS question, q.answer, q.answered_at
@@ -356,15 +416,27 @@ export async function bankOverview(db: Db, clientId: string, filter: 'open' | 'a
        LEFT JOIN bank_rules r ON r.id = b.bank_rule_id
        LEFT JOIN users u ON u.id = b.decided_by
        LEFT JOIN LATERAL (SELECT * FROM questions WHERE bank_transaction_id = b.id ORDER BY created_at DESC LIMIT 1) q ON true
-       WHERE $1 = 'all' OR b.status IN ('unmatched','awaiting_customer','awaiting_review')
+       WHERE ($1 = 'all' OR b.status IN ('unmatched','awaiting_customer','awaiting_review')) AND ${src}
        ORDER BY b.booking_date DESC, b.created_at DESC LIMIT 500`,
-      [filter],
+      [filter, source],
     )).rows.map((r) => ({ ...r, amount_ore: Number(r.amount_ore), suggested_pattern: suggestPattern(r.text) }));
     const counts = (await tx.query(
-      `SELECT status, count(*)::int AS n FROM bank_transactions GROUP BY status`,
+      `SELECT status, count(*)::int AS n FROM bank_transactions b WHERE ${src.replaceAll('$2', '$1')} GROUP BY status`, [source],
     )).rows.reduce((a: Record<string, number>, r) => ({ ...a, [r.status]: r.n }), {});
     const imports = (await tx.query(
-      `SELECT id, filename, format, rows_total, rows_new, rows_skipped, imported_by, created_at FROM bank_imports ORDER BY created_at DESC LIMIT 10`,
+      `SELECT b.id, b.filename, b.format, b.rows_total, b.rows_new, b.rows_skipped, b.imported_by, b.created_at, b.card_id
+       FROM bank_imports b WHERE ${src.replaceAll('$2', '$1')} ORDER BY b.created_at DESC LIMIT 10`, [source],
+    )).rows;
+    // Företagskontot och korten, med öppna rader och kortets saldo enligt bokföringen här.
+    const sources = (await tx.query(
+      `SELECT NULL::uuid AS id, 'Företagskontot' AS name, NULL AS last4, 'bank' AS kind, NULL::int AS account, NULL AS payment_pattern, true AS active,
+              (SELECT count(*)::int FROM bank_transactions WHERE card_id IS NULL AND status IN ('unmatched','awaiting_customer','awaiting_review')) AS open,
+              (SELECT count(*)::int FROM bank_transactions WHERE card_id IS NULL) AS total
+       UNION ALL
+       SELECT k.id, k.name, k.last4, k.kind, k.account, k.payment_pattern, k.active,
+              (SELECT count(*)::int FROM bank_transactions WHERE card_id = k.id AND status IN ('unmatched','awaiting_customer','awaiting_review')),
+              (SELECT count(*)::int FROM bank_transactions WHERE card_id = k.id)
+       FROM cards k WHERE k.kind = 'credit' AND (k.active OR EXISTS (SELECT 1 FROM bank_transactions WHERE card_id = k.id))`,
     )).rows;
     const rules = (await tx.query(
       `SELECT r.*, p.name AS proposed_by_name, a.name AS approved_by_name,
@@ -373,22 +445,27 @@ export async function bankOverview(db: Db, clientId: string, filter: 'open' | 'a
        ORDER BY r.mode = 'paused', r.created_at DESC`,
     )).rows.map((r) => ({ ...r, vat_rate: Number(r.vat_rate) }));
     const client = (await tx.query('SELECT bank_account, missing_receipt_days, solo_mode, company_card_account FROM clients WHERE id = $1', [clientId])).rows[0];
-    return { transactions: tr, counts, imports, rules, settings: client, soloMinHistory: SOLO_MIN_HISTORY };
+    return { transactions: tr, counts, imports, rules, sources, settings: client, soloMinHistory: SOLO_MIN_HISTORY };
   });
 }
 
 /** Öppna fakturor och kvitton med samma belopp, för att koppla en bankrad för hand. */
 export async function matchCandidates(db: Db, clientId: string, bankTxId: string) {
   return withClients(db, [clientId], async (tx) => {
-    const b = (await tx.query('SELECT amount_ore FROM bank_transactions WHERE id = $1', [bankTxId])).rows[0];
+    const b = (await tx.query('SELECT amount_ore, card_id FROM bank_transactions WHERE id = $1', [bankTxId])).rows[0];
     if (!b) throw new NotAllowedError('Bankraden finns inte');
+    const client = (await tx.query('SELECT bank_account, company_card_account FROM clients WHERE id = $1', [clientId])).rows[0];
     return (await tx.query(
-      `SELECT i.id, i.kind, i.supplier_name, i.invoice_no, i.total_ore, to_char(i.invoice_date,'YYYY-MM-DD') AS invoice_date, i.status, i.paid_with
-       FROM invoices i WHERE i.total_ore = $1 AND i.status NOT IN ('rejected','duplicate')
-         AND ((i.kind = 'invoice' AND i.status = 'booked') OR (i.kind = 'receipt' AND i.paid_with = 'company_card'))
+      `SELECT i.id, i.kind, i.supplier_name, i.invoice_no, i.total_ore, to_char(i.invoice_date,'YYYY-MM-DD') AS invoice_date, i.status, i.paid_with, i.card_id
+       FROM invoices i LEFT JOIN cards k ON k.id = i.card_id
+       WHERE i.total_ore = $1 AND i.status NOT IN ('rejected','duplicate')
+         AND ((i.kind = 'invoice' AND i.status = 'booked') OR (i.kind = 'receipt' AND i.paid_with = 'company_card' AND CASE
+               WHEN $3::uuid IS NOT NULL THEN i.card_id = $3
+               WHEN i.card_id IS NULL THEN $4::int = $5::int
+               ELSE k.kind = 'debit' AND k.account = $5 END))
          AND NOT EXISTS (SELECT 1 FROM bank_transactions x WHERE x.invoice_id = i.id)
        ORDER BY abs(i.invoice_date - (SELECT booking_date FROM bank_transactions WHERE id = $2)) LIMIT 20`,
-      [-Number(b.amount_ore), bankTxId],
+      [-Number(b.amount_ore), bankTxId, b.card_id, client.company_card_account, client.bank_account],
     )).rows.map((r) => ({ ...r, total_ore: Number(r.total_ore) }));
   });
 }

@@ -14,6 +14,7 @@ import { ExtractionWorker } from '../extraction/worker.js';
 import { MemoryLedger } from '../ledger/memory.js';
 import { approve, registerDocument } from '../services/invoices.js';
 import { approveBankRule, importStatement, proposeBankRule } from '../services/bank.js';
+import { createCard } from '../services/cards.js';
 import { OutboxWorker } from '../outbox/worker.js';
 import { approveRuleVersion, createSupplier, proposeRuleVersion } from '../services/rules.js';
 import { LocalDocumentStore } from '../storage/documents.js';
@@ -65,6 +66,8 @@ const nordisk = await createSupplier(db, ERIK, ALFA, { orgnr: '556677-8899', nam
 const rv = await proposeRuleVersion(db, ERIK, ALFA, nordisk, { account: 6110, vatRate: 25, limitOre: 2_000_000, mode: 'suggest' });
 await approveRuleVersion(db, SARA, ALFA, rv.ruleVersionId, 'auto');
 await createSupplier(db, ERIK, ALFA, { orgnr: '556600-1235', name: 'Fjällkraft El AB', bankgiro: '5555-1238' });
+// Ett kreditkort bredvid bankkortet: köpen bokförs på 2890 och fakturan betalas från företagskontot.
+const eurocard = (await createCard(db, ERIK, ALFA, { name: 'Eurocard', last4: '4417', kind: 'credit', account: 2890, paymentPattern: 'EUROCARD' })).id;
 
 const store = new LocalDocumentStore(process.env.DOCUMENT_DIR ?? './data/documents');
 const docs: Array<[string, Buffer]> = [
@@ -85,6 +88,11 @@ await registerDocument(db, store, ALFA, { filename: 'kvitto_hornets.pdf', mime: 
 await registerDocument(db, store, ALFA, {
   filename: 'kvitto_kontorsgiganten.jpg.pdf', mime: 'application/pdf', channel: 'photo', paidWith: 'company_card',
   bytes: await receiptPdf({ seller: 'Kontorsgiganten Sverige AB', sellerOrgnr: '556900-1109', receiptNo: '7731', date: '2026-12-02', rows: [['Whiteboardpennor 12 st', '189,00'], ['Pärmar A4 10 st', '409,00']], total: '598,00', vat: '119,60', net: '478,40' }),
+}, ANNA.name);
+// Ett köp med kreditkortet: kopplas till sin rad när kortets utdrag läses in.
+await registerDocument(db, store, ALFA, {
+  filename: 'kvitto_kontorsgiganten_skrivare.pdf', mime: 'application/pdf', channel: 'photo', paidWith: 'company_card', cardId: eurocard,
+  bytes: await receiptPdf({ seller: 'Kontorsgiganten Sverige AB', sellerOrgnr: '556900-1109', receiptNo: '7790', date: '2026-12-03', rows: [['Laserskrivare HL-2350', '1 245,00']], total: '1 245,00', vat: '249,00', net: '996,00' }),
 }, ANNA.name);
 // Ett fotat kvitto (bild, inte PDF): läses med OCR om Tesseract finns.
 try {
@@ -183,7 +191,7 @@ const avgift = await proposeBankRule(db, ERIK, ALFA, { pattern: 'AVGIFT', direct
 await approveBankRule(db, SARA, ALFA, avgift.id);
 // Kontoutdrag från internetbanken (Swedbanks CSV-format, syntetiskt).
 const statement = [
-  '* Transaktioner Period 2026-11-28 – 2026-12-06',
+  '* Transaktioner Period 2026-11-27 – 2026-12-06',
   'Radnummer,Clearingnummer,Kontonummer,Produkt,Valuta,Bokföringsdag,Transaktionsdag,Valutadag,Referens,Beskrivning,Belopp,Bokfört saldo',
   '1,8327,9 123 456-7,Företagskonto,SEK,2026-12-06,2026-12-05,2026-12-06,,EGEN OVERFORING SPARKONTO,"-5 000,00","118 412,60"',
   '2,8327,9 123 456-7,Företagskonto,SEK,2026-12-05,2026-12-05,2026-12-05,,SWISH 0701234567,"-1 250,00","123 412,60"',
@@ -193,9 +201,19 @@ const statement = [
   '6,8327,9 123 456-7,Företagskonto,SEK,2026-12-01,2026-12-01,2026-12-01,,PRIS ENL SPEC AVGIFT,"-125,00","110 260,60"',
   '7,8327,9 123 456-7,Företagskonto,SEK,2026-11-30,2026-11-30,2026-11-30,,RANTA,"12,40","110 385,60"',
   '8,8327,9 123 456-7,Företagskonto,SEK,2026-11-28,2026-11-27,2026-11-28,,CLAS OHLSON 204,"-249,00","110 373,20"',
+  '9,8327,9 123 456-7,Företagskonto,SEK,2026-11-27,2026-11-27,2026-11-27,,EUROCARD FAKTURA 2611,"-4 812,00","110 622,20"',
 ].join('\n');
 const bank = await importStatement(db, ERIK, ALFA, { filename: 'swedbank_dec.csv', bytes: Buffer.from(statement) });
 console.log('   bank:', bank.added, 'rader,', JSON.stringify(bank.matched));
+// Kortets utdrag (syntetiskt): ett köp med kvitto, ett utan, och inbetalningen från företagskontot.
+const cardStatement = [
+  'Datum;Specifikation;Belopp',
+  '2026-12-04;KONTORSGIGANTEN 112;-1 245,00',
+  '2026-12-02;ADOBE *CREATIVE CLOUD;-299,00',
+  '2026-11-29;INBETALNING TACK;4 812,00',
+].join('\n');
+const kort = await importStatement(db, ERIK, ALFA, { filename: 'eurocard_dec.csv', bytes: Buffer.from(cardStatement) }, { cardId: eurocard });
+console.log('   eurocard:', kort.added, 'rader,', JSON.stringify(kort.matched));
 await new OutboxWorker(db, () => ledger, store, { reconcileGraceMs: 0 }).runOnce();
 
 // Två frågor till kunden: en om en faktura och en om det oläsliga kvittot.

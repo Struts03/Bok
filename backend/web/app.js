@@ -87,6 +87,11 @@ const DOCTYPE = {
 };
 const EXTRACTION = { pending: ['Tolkas', 'mut'], done: ['Tolkad', 'ok'], needs_human: ['Behöver dig', 'review'], failed: ['Misslyckades', 'block'] };
 const PAID = { company_card: 'Företagskort', own_money: 'Utlägg' };
+const cardName = (k) => (k.last4 ? `${k.name} ····${k.last4}` : k.name);
+/** Val för "Betalt med" på ett kvitto: bankkortet, varje aktivt kort och utlägg. Värdet är "bank", "kort:<id>" eller "own_money". */
+const payOptions = (cards, bankLabel = 'Företagskortet') => [['bank', bankLabel], ...cards.filter((k) => k.active !== false).map((k) => [`kort:${k.id}`, cardName(k)]), ['own_money', 'Utlägg, egna pengar']];
+const payValue = (paidWith, cardId) => (paidWith === 'own_money' ? 'own_money' : cardId ? `kort:${cardId}` : 'bank');
+const payBody = (v) => (v === 'own_money' ? { paidWith: 'own_money', cardId: null } : v.startsWith('kort:') ? { paidWith: 'company_card', cardId: v.slice(5) } : { paidWith: 'company_card', cardId: null });
 const ERRKIND = { account: 'Fel konto', amount: 'Fel belopp', vat: 'Fel moms', date: 'Fel datum', supplier: 'Fel leverantör', not_accounting: 'Inte ett underlag', duplicate: 'Dubblett', other: 'Annat' };
 const CHANNEL = { upload: 'Uppladdat', photo: 'Foto', email: 'E-post', peppol: 'E-faktura' };
 const KIND = { invoice: 'Faktura', credit_note: 'Kreditfaktura', receipt: 'Kvitto' };
@@ -331,6 +336,9 @@ function fieldRows(fields, cur, kind) {
 async function viewInvoice(clientId, id) {
   const t = await api('GET', `/clients/${clientId}/invoices/${id}`);
   const inv = t.invoice;
+  const cards = inv.kind === 'receipt' ? (await api('GET', `/clients/${clientId}/cards`)).cards : [];
+  const usedCard = cards.find((k) => k.id === inv.card_id);
+  const paidLabel = inv.paid_with === 'own_money' ? 'utlägg' : usedCard ? cardName(usedCard) : inv.paid_with ? 'företagskortet' : 'okänt';
   const p = t.proposals[t.proposals.length - 1];
   const reasons = p?.reasons || [];
   const checks = (p?.checks || []).slice().sort((a, b) => ({ fail: 0, warn: 1, ok: 2 })[a.level] - ({ fail: 0, warn: 1, ok: 2 })[b.level]);
@@ -345,7 +353,7 @@ async function viewInvoice(clientId, id) {
   shell(h`<div class="fadein">
     <button class="back" data-act="back">← Att göra</button>
     <div class="top"><div><h1>${inv.supplier_name || 'Okänd säljare'}</h1>
-      <div class="sub">${KIND[inv.kind] || 'Faktura'} ${inv.kind === 'receipt' && inv.invoice_no.includes('/') ? '' : inv.invoice_no} · ${c?.name ?? ''} · ${inv.invoice_date}${inv.kind === 'receipt' ? ` · betalt med ${(PAID[inv.paid_with] || 'okänt').toLowerCase()}` : ''}</div></div>
+      <div class="sub">${KIND[inv.kind] || 'Faktura'} ${inv.kind === 'receipt' && inv.invoice_no.includes('/') ? '' : inv.invoice_no} · ${c?.name ?? ''} · ${inv.invoice_date}${inv.kind === 'receipt' ? ` · betalt med ${paidLabel}` : ''}</div></div>
       <div class="tools">${chip(STATUS[inv.status] || [inv.status, 'mut'])}<span class="kpi"><span class="n" style="font-size:24px">${money(Number(inv.total_ore), inv.currency)}</span></span></div></div>
     <div class="detail">
       <div class="pdfw" id="pdf" aria-label="Originalet"></div>
@@ -365,7 +373,7 @@ async function viewInvoice(clientId, id) {
           : h`<p class="mut small" style="margin:0">Ingen regel för leverantören. Ange kostnadskonto när du godkänner.</p>`}
           ${reviewable ? h`<div class="acts" style="margin-top:14px">
             <label class="f" style="width:150px">Kostnadskonto<input class="in" id="acct" inputmode="numeric" placeholder="${lines[0]?.account ?? 't.ex. 6110'}"></label>
-            ${inv.kind === 'receipt' ? h`<label class="f" style="width:170px">Betalt med<select class="in" id="paid">${Object.entries(PAID).map(([v, l]) => h`<option value="${v}" ${v === inv.paid_with ? new Raw('selected') : ''}>${l}</option>`)}</select></label>` : ''}
+            ${inv.kind === 'receipt' ? h`<label class="f" style="width:190px">Betalt med<select class="in" id="paid">${payOptions(usedCard ? cards : cards.filter((k) => k.active)).map(([v, l]) => h`<option value="${v}" ${v === payValue(inv.paid_with, inv.card_id) ? new Raw('selected') : ''}>${l}</option>`)}</select></label>` : ''}
             <button class="btn pri" data-act="approve" style="align-self:end">Godkänn och bokför <kbd style="background:transparent;color:inherit">⌘↵</kbd></button>
             <button class="btn" data-act="ask-customer" style="align-self:end">Fråga kunden</button>
             <button class="btn danger" data-act="reject" style="align-self:end">Avvisa</button></div>`
@@ -397,7 +405,7 @@ async function viewInvoice(clientId, id) {
   const approve = () => act('approve', async () => {
     const a = $('#acct')?.value.trim();
     const pw = $('#paid')?.value;
-    const res = await api('POST', `/clients/${clientId}/proposals/${p.id}/approve`, { expectedVersion: inv.version, ...(a ? { account: Number(a) } : {}), ...(pw && pw !== inv.paid_with ? { paidWith: pw } : {}) });
+    const res = await api('POST', `/clients/${clientId}/proposals/${p.id}/approve`, { expectedVersion: inv.version, ...(a ? { account: Number(a) } : {}), ...(pw && pw !== payValue(inv.paid_with, inv.card_id) ? payBody(pw) : {}) });
     toast(a && lines[0] && Number(a) !== lines[0].account ? `Godkänd med konto ${a}. Ändringen är noterad för regelgranskning.` : 'Godkänd. Bokförs nu.');
     if (res.suggestedRule) toast(`Tredje gången på samma konto: en regel för ${inv.supplier_name} är föreslagen.`, { label: 'Visa', run: () => go(`#/k/${clientId}/leverantorer`) });
     await refreshMe(); go('#/');
@@ -595,11 +603,15 @@ async function viewSuppliers(clientId) {
 
 /* ---------- Banken ---------- */
 const DIR = { out: 'Pengar ut', in: 'Pengar in' };
-async function viewBank(clientId, filter = S.bankFilter || 'open') {
+async function viewBank(clientId, filter = S.bankFilter || 'open', source = S.bankSource?.[clientId] || 'bank') {
   const c = client(clientId);
   if (!c) throw new Error('Klienten finns inte eller du saknar behörighet');
-  const b = await api('GET', `/clients/${clientId}/bank?filter=${filter}`);
+  let b = await api('GET', `/clients/${clientId}/bank?filter=${filter}&source=${encodeURIComponent(source)}`);
+  // Ett kort som inte finns längre: tillbaka till företagskontot.
+  if (source !== 'bank' && !b.sources.some((x) => x.id === source)) { source = 'bank'; b = await api('GET', `/clients/${clientId}/bank?filter=${filter}&source=bank`); }
   S.bankFilter = filter;
+  S.bankSource = { ...(S.bankSource || {}), [clientId]: source };
+  const card = b.sources.find((x) => x.id && x.id === source);
   const n = (k) => b.counts[k] || 0;
   const done = n('matched') + n('planned') + n('booked');
   const total = Object.values(b.counts).reduce((a, x) => a + x, 0);
@@ -609,10 +621,11 @@ async function viewBank(clientId, filter = S.bankFilter || 'open') {
   const ruleById = Object.fromEntries(b.rules.map((r) => [r.id, r]));
   const why = (t) => {
     const m = t.match;
-    if (t.status === 'matched') return h`Kvitto från ${t.supplier_name}`;
+    if (t.status === 'matched') return m?.kind === 'card_payment' ? h`Inbetalning från företagskontot` : h`Kvitto från ${t.supplier_name}`;
     if (t.status === 'planned' || t.status === 'booked') {
       const ref = t.ledger_ref;
-      const what = t.invoice_kind === 'invoice' ? h`Betalning av faktura ${t.invoice_no}, ${t.supplier_name}` : t.rule_pattern ? h`Regel "${t.rule_pattern}"` : h`Bokförd av ${t.decided_by_name || 'konsult'}`;
+      const paidCard = m?.kind === 'card_payment' && !t.decided_by_name ? b.sources.find((x) => x.id === m.cardId) : null;
+      const what = paidCard ? h`Betalning av kortfakturan, ${cardName(paidCard)}` : t.invoice_kind === 'invoice' ? h`Betalning av faktura ${t.invoice_no}, ${t.supplier_name}` : t.rule_pattern ? h`Regel "${t.rule_pattern}"` : h`Bokförd av ${t.decided_by_name || 'konsult'}`;
       return h`${what}${ref?.series ? h` · ver ${ref.series} ${ref.number}` : ''}`;
     }
     if (t.status === 'ignored') return h`${t.note || ''}${t.decided_by_name ? h` <span class="mut">(${t.decided_by_name})</span>` : ''}`;
@@ -633,14 +646,17 @@ async function viewBank(clientId, filter = S.bankFilter || 'open') {
   const open = (t) => ['unmatched', 'awaiting_customer', 'awaiting_review'].includes(t.status);
 
   shell(h`<div class="fadein">
-    <div class="top"><div><h1>Bank</h1><div class="sub">${c.name} · Konto ${b.settings.bank_account}${last ? ` · Senast inläst ${when(last.created_at)} (${last.filename})` : ''}</div></div>
-      <div class="tools"><label class="btn pri" for="bankfile">Läs in kontoutdrag</label><input type="file" id="bankfile" accept=".csv,.txt,.xml,text/csv,application/xml,text/xml" hidden></div></div>
+    <div class="top"><div><h1>Bank</h1><div class="sub">${c.name} · ${card ? `${cardName(card)} · kreditkort, konto ${card.account}` : `Företagskontot ${b.settings.bank_account}`}${last ? ` · Senast inläst ${when(last.created_at)} (${last.filename})` : ''}</div></div>
+      <div class="tools"><label class="btn pri" for="bankfile">${card ? 'Läs in kortutdrag' : 'Läs in kontoutdrag'}</label><input type="file" id="bankfile" accept=".csv,.txt,.xml,text/csv,application/xml,text/xml" hidden></div></div>
+    ${b.sources.length > 1 ? h`<div class="seg srcs" role="tablist" aria-label="Konto">${b.sources.map((x) => h`<label><input type="radio" name="bsrc" value="${x.id || 'bank'}" ${(x.id || 'bank') === source ? new Raw('checked') : ''}><span>${x.id ? cardName(x) : x.name}${x.open ? h` <em class="cnt">${x.open}</em>` : ''}</span></label>`)}</div>` : ''}
     ${total ? h`<div class="kpis">
       <div class="card kpi"><div class="n">${autoPct}<small> %</small></div><div class="l">Klart utan dig</div><div class="c">${done} av ${total} rader kopplade eller bokförda</div></div>
       <div class="card kpi"><div class="n">${n('awaiting_review')}</div><div class="l">Att avgöra</div><div class="c">inget underlag eller flera som passar</div></div>
       <div class="card kpi"><div class="n">${n('awaiting_customer')}</div><div class="l">Frågat kunden</div><div class="c">kvitto saknas</div></div>
       <div class="card kpi"><div class="n">${n('unmatched')}</div><div class="l">Väntar på kvitto</div><div class="c">kunden får en fråga efter ${b.settings.missing_receipt_days} dagar</div></div>
-    </div>` : h`<div class="card empty stack3" style="text-align:left">
+    </div>` : card ? h`<div class="card empty stack3" style="text-align:left">
+      <b>Läs in kortets kontoutdrag</b>
+      <span class="mut small">Exportera utdraget för ${cardName(card)} som CSV från kortutgivarens webbplats. Varje köp kopplas till sitt kvitto, och saknas ett kvitto får kunden en fråga. Inbetalningen till kortet kopplas till betalningen från företagskontot och bokförs inte två gånger.</span></div>` : h`<div class="card empty stack3" style="text-align:left">
       <b>Läs in bankens kontoutdrag</b>
       <span class="mut small">Exportera kontoutdraget från internetbanken som camt.053 (ISO 20022) eller CSV. Varje rad kopplas till en bokförd faktura eller ett kvitto, eller bokförs enligt en bankregel. Saknas ett kvitto får kunden en fråga. Samma rad läses aldrig in två gånger, så det går bra att läsa in överlappande perioder.</span></div>`}
     ${total ? h`<div class="sect"><div class="seg" role="tablist">
@@ -651,7 +667,7 @@ async function viewBank(clientId, filter = S.bankFilter || 'open') {
           <td data-l="Datum" class="nw">${t.date}</td>
           <td data-l="Text"><b style="font-weight:500">${t.text}</b>${t.reference ? h`<div class="small mut">${t.reference}</div>` : ''}</td>
           <td data-l="Belopp" class="num nw">${money(t.amount_ore)}</td>
-          <td data-l="Status">${chip(BSTATUS[t.status] || [t.status, 'mut'])}</td>
+          <td data-l="Status">${chip(t.status === 'matched' && t.match?.kind === 'card_payment' ? ['Kopplad', 'ok'] : BSTATUS[t.status] || [t.status, 'mut'])}</td>
           <td data-l="Vad den är" class="small">${why(t)}</td>
           <td data-l=""><div class="acts" style="justify-content:flex-end;flex-wrap:nowrap">${open(t) ? h`${suggestion(t)}
             <button class="btn" data-act="book" data-id="${t.id}">Bokför</button>
@@ -673,19 +689,20 @@ async function viewBank(clientId, filter = S.bankFilter || 'open') {
   </div>`, `#/k/${clientId}/bank`);
 
   const tx = (id) => b.transactions.find((t) => t.id === id);
-  const reload = () => viewBank(clientId, S.bankFilter);
+  const reload = () => viewBank(clientId, S.bankFilter, source);
   const decide = async (t, body, msg) => {
     try { await api('POST', `/clients/${clientId}/bank/${t.id}/decide`, { expectedVersion: t.version, ...body }); toast(msg); await refreshMe(); reload(); } catch (e) { fail(e); }
   };
 
-  document.querySelectorAll('input[name=bf]').forEach((r) => (r.onchange = () => viewBank(clientId, r.value)));
+  document.querySelectorAll('input[name=bf]').forEach((r) => (r.onchange = () => viewBank(clientId, r.value, source)));
+  document.querySelectorAll('input[name=bsrc]').forEach((r) => (r.onchange = () => viewBank(clientId, S.bankFilter, r.value)));
   $('#bankfile').onchange = async (e) => {
     const f = e.target.files[0];
     if (!f) return;
     try {
-      const r = await api('POST', `/clients/${clientId}/bank/import`, { filename: f.name, contentBase64: await readB64(f) });
+      const r = await api('POST', `/clients/${clientId}/bank/import`, { filename: f.name, contentBase64: await readB64(f), ...(card ? { cardId: card.id } : {}) });
       const m = r.matched;
-      const parts = [`${r.added} nya rader`, r.duplicates ? `${r.duplicates} fanns redan` : '', m.payments ? `${m.payments} betalningar` : '', m.receipts ? `${m.receipts} kopplade till kvitton` : '', m.rules ? `${m.rules} bokförda enligt regel` : '', m.questions ? `${m.questions} frågor till kunden` : ''].filter(Boolean);
+      const parts = [`${r.added} nya rader`, r.duplicates ? `${r.duplicates} fanns redan` : '', m.payments ? `${m.payments} betalningar` : '', m.receipts ? `${m.receipts} kopplade till kvitton` : '', m.rules ? `${m.rules} bokförda enligt regel` : '', m.cardPayments ? `${m.cardPayments} ${m.cardPayments === 1 ? 'kortbetalning' : 'kortbetalningar'}` : '', m.questions ? `${m.questions} frågor till kunden` : ''].filter(Boolean);
       toast(`Inläst: ${parts.join(', ')}.${r.skipped.length ? ` ${r.skipped.length} rader gick inte att läsa.` : ''}`);
       await refreshMe();
       reload();
@@ -695,7 +712,7 @@ async function viewBank(clientId, filter = S.bankFilter || 'open') {
     const t = tx(el.dataset.id);
     const out = t.amount_ore < 0;
     const r = await ask({
-      title: `Bokför ${money(t.amount_ore)}`, text: `${t.date} · ${t.text}. ${out ? 'Kostnaden och eventuell moms bokförs mot banken.' : 'Banken debiteras mot kontot, utan moms.'}`, ok: 'Bokför',
+      title: `Bokför ${money(t.amount_ore)}`, text: `${t.date} · ${t.text}. ${out ? `Kostnaden och eventuell moms bokförs mot ${card ? `kortets konto ${card.account}` : 'banken'}.` : `${card ? `Kortets konto ${card.account}` : 'Banken'} debiteras mot kontot, utan moms.`}`, ok: 'Bokför',
       fields: [
         { name: 'account', label: out ? 'Konto' : 'Motkonto', value: el.dataset.acct || '', required: true, inputmode: 'numeric' },
         ...(out ? [{ name: 'vatRate', label: 'Moms i beloppet', value: String(el.dataset.vat ?? '0'), options: VAT_OPTS }] : []),
@@ -755,7 +772,8 @@ async function viewBank(clientId, filter = S.bankFilter || 'open') {
 async function viewSettings(clientId) {
   const c = client(clientId);
   if (!c) throw new Error('Klienten finns inte eller du saknar behörighet');
-  const [st, mail] = await Promise.all([api('GET', `/clients/${clientId}/settings`), api('GET', `/clients/${clientId}/inbox`)]);
+  const [st, mail, cs] = await Promise.all([api('GET', `/clients/${clientId}/settings`), api('GET', `/clients/${clientId}/inbox`), api('GET', `/clients/${clientId}/cards`)]);
+  const KINDC = { debit: 'Bankkort', credit: 'Kreditkort' };
   const num = (name, label, v, hint) => h`<label class="f">${label}<input class="in" name="${name}" value="${v}" inputmode="numeric" required>${hint ? h`<span class="small mut">${hint}</span>` : ''}</label>`;
   shell(h`<div class="fadein">
     <div class="top"><div><h1>Inställningar</h1><div class="sub">${c.name} · Varje ändring sparas i loggen med värdet före och efter</div></div></div>
@@ -783,6 +801,19 @@ async function viewSettings(clientId) {
       </div>
       <div class="acts"><button class="btn pri">Spara</button><span class="small mut" id="sm" role="status"></span></div>
     </form>
+    <div class="card stack3" style="max-width:640px;margin-top:16px"><div class="sect" style="margin:0"><h2 style="margin:0">Kort</h2><button class="btn sm" type="button" data-act="newcard">Lägg till kort</button></div>
+      <p class="small mut" style="margin:0">Ett kreditkort får eget skuldkonto. Köpen bokförs där, kortets utdrag läses in under Bank, och när fakturan betalas från företagskontot flyttas skulden dit.</p>
+      <div class="cards">
+        <div class="cardrow"><div class="meta"><b style="font-weight:500">Företagskortet</b><span class="small mut">Bankkort · konto ${cs.bankCard.account}${cs.bankCard.onBank ? ' · dras från företagskontot' : ''}</span></div>
+          <div class="acts">${cs.bankCard.is_default ? chip(['Standard', 'ok']) : h`<button class="btn ghost sm" type="button" data-act="bankdefault">Gör till standard</button>`}</div></div>
+        ${cs.cards.map((k) => h`<div class="cardrow"><div class="meta"><b style="font-weight:500">${cardName(k)}</b>
+            <span class="small mut">${KINDC[k.kind]} · konto ${k.account}${k.payment_pattern ? ` · fakturan heter "${k.payment_pattern}" på företagskontot` : k.kind === 'credit' ? ' · ingen text för fakturan än' : ''} · ${k.receipts} ${k.receipts === 1 ? 'kvitto' : 'kvitton'}${k.open_rows ? `, ${k.open_rows} öppna rader` : ''}</span></div>
+          <div class="acts">${!k.active ? chip(['Används inte', 'mut']) : h`${k.is_default ? chip(['Standard', 'ok']) : h`<button class="btn ghost sm" type="button" data-act="carddefault" data-id="${k.id}">Gör till standard</button>`}
+            ${k.kind === 'credit' ? h`<button class="btn ghost sm" type="button" data-act="cardpattern" data-id="${k.id}">Fakturatext</button>` : ''}
+            <button class="btn ghost sm" type="button" data-act="cardoff" data-id="${k.id}">Sluta använda</button>`}</div></div>`)}
+      </div>
+      <p class="small mut" style="margin:0">Standardkortet gäller kvitton där inget annat sagts, t.ex. de som kommer via e-post. Kunden kan välja kort i kundappen.</p>
+    </div>
     <div class="card stack3" style="max-width:640px;margin-top:16px"><h2 style="margin:0">Underlag via e-post</h2>
       ${mail.address ? h`<p class="small mut" style="margin:0">Leverantörer och kunden kan skicka eller vidarebefordra fakturor och kvitton hit. Bilagor blir underlag, och ett digitalt kvitto i själva mejlet sparas som PDF.</p>
         <div class="mailrow">${addr(mail.address)}<button class="btn ghost" type="button" data-act="newaddr">Byt adress</button></div>
@@ -792,6 +823,36 @@ async function viewSettings(clientId) {
           : h`<p class="small mut" style="margin:0">Inga mejl mottagna än.</p>`}`
         : h`<p class="small mut" style="margin:0">E-post är inte påslagen på servern. Sätt <code>INBOUND_EMAIL_DOMAIN</code> och <code>INBOUND_EMAIL_SECRET</code>, se DRIFT.md.</p>`}
     </div></div>`, `#/k/${clientId}/installningar`);
+  const cardCall = async (fn, msg) => { try { await fn(); toast(msg); route(); } catch (err) { fail(err); } };
+  $('[data-act=newcard]').onclick = async () => {
+    const r = await ask({ title: 'Lägg till kort', text: 'Ett bankkort dras direkt från ett bankkonto. Ett kreditkort samlar köpen och betalas med en faktura.', ok: 'Lägg till', fields: [
+      { name: 'name', label: 'Namn', value: '', required: true },
+      { name: 'last4', label: 'Fyra sista siffrorna (valfritt)', value: '', inputmode: 'numeric' },
+      { name: 'kind', label: 'Typ', options: [['credit', 'Kreditkort'], ['debit', 'Bankkort']], value: 'credit' },
+      { name: 'account', label: 'Konto', value: '2890', required: true, inputmode: 'numeric' },
+      { name: 'pattern', label: 'Text på företagskontot när fakturan betalas (kreditkort), t.ex. EUROCARD', value: '' }] });
+    if (!r) return;
+    const credit = r.kind === 'credit';
+    await cardCall(() => api('POST', `/clients/${clientId}/cards`, {
+      name: r.name.trim(), kind: r.kind, account: Number(String(r.account).replace(/\s/g, '')),
+      ...(r.last4.trim() ? { last4: r.last4.trim() } : {}), ...(credit && r.pattern.trim() ? { paymentPattern: r.pattern.trim() } : {}),
+    }), `${r.name.trim()} är tillagt.`);
+  };
+  $('[data-act=bankdefault]')?.addEventListener('click', () => cardCall(() => api('POST', `/clients/${clientId}/cards/bank-card-default`), 'Företagskortet är standard.'));
+  document.querySelectorAll('[data-act=carddefault]').forEach((el) => (el.onclick = () => cardCall(() => api('PATCH', `/clients/${clientId}/cards/${el.dataset.id}`, { makeDefault: true }), 'Kortet är standard för kvitton.')));
+  document.querySelectorAll('[data-act=cardpattern]').forEach((el) => (el.onclick = async () => {
+    const k = cs.cards.find((x) => x.id === el.dataset.id);
+    const r = await ask({ title: `Fakturatext för ${cardName(k)}`, text: 'Texten som står på företagskontots utdrag när kortfakturan betalas. Raden bokförs då automatiskt som en betalning till kortet.', ok: 'Spara',
+      fields: [{ name: 'pattern', label: 'Texten innehåller', value: k.payment_pattern || '' }] });
+    if (!r) return;
+    await cardCall(() => api('PATCH', `/clients/${clientId}/cards/${k.id}`, { paymentPattern: r.pattern.trim() || null }), 'Sparat.');
+  }));
+  document.querySelectorAll('[data-act=cardoff]').forEach((el) => (el.onclick = async () => {
+    const k = cs.cards.find((x) => x.id === el.dataset.id);
+    const ok = await ask({ title: `Sluta använda ${cardName(k)}`, text: 'Kortet går inte att välja för nya kvitton. Det som redan är bokfört på kortet ändras inte, och utdrag som lästs in finns kvar under Bank.', ok: 'Sluta använda', danger: true });
+    if (!ok) return;
+    await cardCall(() => api('PATCH', `/clients/${clientId}/cards/${k.id}`, { active: false }), 'Kortet används inte längre.');
+  }));
   const na = $('[data-act=newaddr]');
   if (na) na.onclick = async () => {
     const ok = await ask({ title: 'Byt adress', text: `Den gamla adressen slutar fungera direkt. Mejl som skickas dit studsar. Byt bara om adressen spridits till fel personer, och ge den nya till leverantörer och ${c.name}.`, ok: 'Byt adress', danger: true });
@@ -1028,10 +1089,13 @@ async function viewCustomer(clientId) {
   const fileLink = (docId) => `/kund/${clientId}/documents/${docId}/file`;
   // Betalsättet kommer ihåg det kunden valde senast, annars bolagets standard.
   const payKey = `bok.paid.${clientId}`;
-  const paid = localStorage.getItem(payKey) || k.client.receipt_paid_with_default || 'company_card';
-  const pay = h`<div class="seg" role="radiogroup" aria-label="Kvittot betalades med">
-      <label><input type="radio" name="paid" value="company_card" ${paid === 'company_card' ? new Raw('checked') : ''}><span>Företagskort</span></label>
-      <label><input type="radio" name="paid" value="own_money" ${paid === 'own_money' ? new Raw('checked') : ''}><span>Eget kort (utlägg)</span></label></div>`;
+  const cards = k.client.cards || [];
+  const opts = payOptions(cards, cards.length ? 'Bankkortet' : 'Företagskort').map(([v, l]) => [v, v === 'own_money' ? 'Eget kort (utlägg)' : l]);
+  const fallback = k.client.receipt_paid_with_default === 'own_money' ? 'own_money' : payValue('company_card', k.client.default_card_id);
+  const saved = localStorage.getItem(payKey);
+  const paid = opts.some(([v]) => v === saved) ? saved : fallback;
+  const pay = h`<div class="seg${opts.length > 2 ? ' wrap' : ''}" role="radiogroup" aria-label="Kvittot betalades med">${opts.map(([v, l]) => h`
+      <label><input type="radio" name="paid" value="${v}" ${paid === v ? new Raw('checked') : ''}><span>${l}</span></label>`)}</div>`;
 
   kshell(h`<div class="fadein kcol">
     <div><h1>Hej ${first}</h1><div class="sub">${k.client.name} · Bokföringen sköts av ${k.client.firm_name}</div></div>
@@ -1051,7 +1115,7 @@ async function viewCustomer(clientId) {
 
     <section>
       <div class="sect" style="margin-top:6px"><h2 style="margin:0">Frågor från byrån</h2>${open.length ? h`<span class="st review"><i></i>${open.length} väntar på dig</span>` : ''}</div>
-      ${open.length ? open.map((q) => h`<form class="qcard" data-q="${q.id}" data-bank="${q.bank_text ? '1' : ''}">
+      ${open.length ? open.map((q) => h`<form class="qcard" data-q="${q.id}" data-bank="${q.bank_text ? payValue('company_card', q.bank_card_id) : ''}">
           <div class="small mut">${about(q)}${q.document_id ? h` · <a href="${fileLink(q.document_id)}" target="_blank" rel="noopener">Visa underlaget</a>` : ''}</div>
           <p style="margin:8px 0 10px;font-size:16px">${q.text}</p>
           <textarea class="in" name="text" rows="2" placeholder="Skriv ditt svar"></textarea>
@@ -1090,8 +1154,8 @@ async function viewCustomer(clientId) {
       if (!text && !file) { toast('Skriv ett svar eller bifoga en fil.'); return; }
       btn.disabled = true;
       try {
-        // Ett kvitto till ett kortköp är betalt med företagets kort.
-        const up = file ? await sendFile(clientId, file, 'upload', f.dataset.bank ? 'company_card' : undefined) : null;
+        // Ett kvitto till ett kortköp är betalt med kortet köpet syns på.
+        const up = file ? await sendFile(clientId, file, 'upload', f.dataset.bank || undefined) : null;
         await api('POST', `/kund/${clientId}/questions/${f.dataset.q}/answer`, { ...(text ? { text } : {}), ...(up ? { documentId: up.documentId } : {}) });
         toast('Tack! Svaret är skickat till byrån.');
         route();
@@ -1104,9 +1168,10 @@ async function viewCustomer(clientId) {
 }
 
 const readB64 = (f) => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = no; r.readAsDataURL(f); });
-async function sendFile(clientId, f, channel, paidWith) {
+/** pay: "bank", "kort:<id>" eller "own_money" (se payOptions). Utan pay gäller bolagets standard. */
+async function sendFile(clientId, f, channel, pay) {
   if (f.size > SIZE_LIMIT) throw new Error(`${f.name} är större än 20 MB`);
-  return api('POST', `/kund/${clientId}/documents`, { filename: f.name, mime: mimeOf(f), channel, contentBase64: await readB64(f), ...(paidWith ? { paidWith } : {}) });
+  return api('POST', `/kund/${clientId}/documents`, { filename: f.name, mime: mimeOf(f), channel, contentBase64: await readB64(f), ...(pay ? payBody(pay) : {}) });
 }
 
 async function customerUpload(clientId, files, channel, paidWith) {

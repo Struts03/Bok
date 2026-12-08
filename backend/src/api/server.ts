@@ -10,6 +10,7 @@ import { approve, ConflictError, confirmBankDetails, NotAllowedError, propose, r
 import { createSession, login, logout, readCookie, SESSION_COOKIE, SESSION_HOURS, sessionUser, tooManyFailures } from '../auth/sessions.js';
 import { acceptInvite, answerQuestion, askCustomer, INVITE_DAYS, inviteCustomer, listCustomers, readInvite, reinviteCustomer } from '../services/customer.js';
 import { registerWeb } from './web.js';
+import { CardSchema, CardUpdateSchema, createCard, listCards, updateCard, useBankCardAsDefault } from '../services/cards.js';
 import { readSettings, SettingsSchema, updateSettings } from '../services/settings.js';
 import { inbox, inboundAddress, newInboundAddress, receiveEmail } from '../services/email.js';
 import { ERROR_KINDS, outcomeReport, reportAutoError } from '../services/report.js';
@@ -203,11 +204,14 @@ export function buildApp(deps: AppDeps) {
     return withClients(db, [a.clientId], async (tx) => {
       const { inbound_token: token, ...client } = (await tx.query('SELECT c.id, c.name, c.orgnr, c.receipt_paid_with_default, c.inbound_token, f.name AS firm_name FROM clients c JOIN firms f ON f.id = c.firm_id WHERE c.id = $1', [a.clientId])).rows[0];
       client.inbound_address = inboundAddress(token, deps.inbound?.domain);
+      // Korten kunden kan välja när ett kvitto skickas in. Bankkortet finns alltid.
+      client.cards = (await tx.query('SELECT id, name, last4, kind FROM cards WHERE active ORDER BY created_at')).rows;
+      client.default_card_id = (await tx.query('SELECT default_card_id FROM clients WHERE id = $1', [a.clientId])).rows[0].default_card_id;
       const questions = (await tx.query(`
         SELECT q.id, q.text, q.asked_by, q.created_at, q.answer, q.answered_at, q.document_id, q.answer_document_id,
                d.filename, i.supplier_name, i.invoice_no, i.total_ore, i.currency, to_char(i.invoice_date,'YYYY-MM-DD') AS invoice_date,
                ad.filename AS answer_filename,
-               to_char(b.booking_date,'YYYY-MM-DD') AS bank_date, b.amount_ore AS bank_amount_ore, b.text AS bank_text
+               to_char(b.booking_date,'YYYY-MM-DD') AS bank_date, b.amount_ore AS bank_amount_ore, b.text AS bank_text, b.card_id AS bank_card_id
         FROM questions q
         LEFT JOIN bank_transactions b ON b.id = q.bank_transaction_id
         LEFT JOIN documents d ON d.id = q.document_id
@@ -239,7 +243,7 @@ export function buildApp(deps: AppDeps) {
     if (!a) return;
     const b = z.object({
       filename: z.string().min(1).max(255), mime: z.string().regex(/^(application\/pdf|image\/(jpeg|png|heic|heif|webp))$/, 'Bara PDF eller bild'),
-      channel: z.enum(['upload', 'photo']), contentBase64: z.string().min(1), paidWith: PaidWithSchema.optional(),
+      channel: z.enum(['upload', 'photo']), contentBase64: z.string().min(1), paidWith: PaidWithSchema.optional(), cardId: z.string().uuid().nullable().optional(),
     }).parse(req.body);
     const r = await registerDocument(db, deps.store, a.clientId, { ...b, bytes: Buffer.from(b.contentBase64, 'base64') }, a.u.name);
     if (!r.duplicate && deps.extraction) {
@@ -372,7 +376,7 @@ export function buildApp(deps: AppDeps) {
     if (!a) return;
     const b = z.object({
       filename: z.string().min(1).max(255), mime: z.string().min(3), channel: z.enum(['email', 'upload', 'photo', 'peppol']),
-      contentBase64: z.string().min(1), paidWith: PaidWithSchema.optional(),
+      contentBase64: z.string().min(1), paidWith: PaidWithSchema.optional(), cardId: z.string().uuid().nullable().optional(),
     }).parse(req.body);
     const r = await registerDocument(db, deps.store, a.clientId, { ...b, bytes: Buffer.from(b.contentBase64, 'base64') }, a.u.name);
     // ?extract=now tolkar direkt i stället för att vänta på workern (för uppladdning i gränssnittet).
@@ -434,7 +438,7 @@ export function buildApp(deps: AppDeps) {
   app.post('/clients/:clientId/proposals/:id/approve', async (req, reply) => {
     const a = await forClient(req, reply);
     if (!a) return;
-    const b = z.object({ expectedVersion: z.number().int(), account: z.number().int().min(1000).max(8999).optional(), paidWith: PaidWithSchema.optional() }).parse(req.body);
+    const b = z.object({ expectedVersion: z.number().int(), account: z.number().int().min(1000).max(8999).optional(), paidWith: PaidWithSchema.optional(), cardId: z.string().uuid().nullable().optional() }).parse(req.body);
     return approve(db, a.u, a.clientId, (req.params as { id: string }).id, b);
   });
 
@@ -453,17 +457,20 @@ export function buildApp(deps: AppDeps) {
   app.get('/clients/:clientId/bank', async (req, reply) => {
     const a = await forClient(req, reply);
     if (!a) return;
-    const { filter } = z.object({ filter: z.enum(['open', 'all']).default('open') }).parse(req.query);
-    return bankOverview(db, a.clientId, filter);
+    const { filter, source } = z.object({
+      filter: z.enum(['open', 'all']).default('open'),
+      source: z.union([z.literal('all'), z.literal('bank'), z.string().uuid()]).default('all'),
+    }).parse(req.query);
+    return bankOverview(db, a.clientId, filter, source);
   });
 
   app.post('/clients/:clientId/bank/import', async (req, reply) => {
     const a = await forClient(req, reply);
     if (!a) return;
-    const b = z.object({ filename: z.string().min(1).max(255), contentBase64: z.string().min(1) }).parse(req.body);
+    const b = z.object({ filename: z.string().min(1).max(255), contentBase64: z.string().min(1), cardId: z.string().uuid().optional() }).parse(req.body);
     const bytes = Buffer.from(b.contentBase64, 'base64');
     if (bytes.length > 10 * 1024 * 1024) throw new NotAllowedError('Kontoutdraget är större än 10 MB');
-    return reply.code(201).send(await importStatement(db, a.u, a.clientId, { filename: b.filename, bytes }, { lockedThrough: await lockedOrNull(a.clientId) }));
+    return reply.code(201).send(await importStatement(db, a.u, a.clientId, { filename: b.filename, bytes }, { lockedThrough: await lockedOrNull(a.clientId), cardId: b.cardId }));
   });
 
   app.get('/clients/:clientId/bank/:id/candidates', async (req, reply) => {
@@ -545,6 +552,31 @@ export function buildApp(deps: AppDeps) {
     if (!Object.keys(b).length) return reply.code(400).send({ error: 'Inget att ändra' });
     await updateSettings(db, a.u, a.clientId, b);
     return readSettings(db, a.clientId);
+  });
+
+  /* ---------- Kort ---------- */
+
+  app.get('/clients/:clientId/cards', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    return listCards(db, a.clientId);
+  });
+  app.post('/clients/:clientId/cards', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    return reply.code(201).send(await createCard(db, a.u, a.clientId, CardSchema.parse(req.body)));
+  });
+  app.patch('/clients/:clientId/cards/:id', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    await updateCard(db, a.u, a.clientId, (req.params as { id: string }).id, CardUpdateSchema.parse(req.body));
+    return listCards(db, a.clientId);
+  });
+  app.post('/clients/:clientId/cards/bank-card-default', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    await useBankCardAsDefault(db, a.u, a.clientId);
+    return listCards(db, a.clientId);
   });
 
   app.post('/clients/:clientId/suppliers', async (req, reply) => {

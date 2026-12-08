@@ -23,7 +23,7 @@ npm start              # API på :3000, tolkning och utkorg var 2:a sekund
 ```
 
 ```bash
-npm test               # 189 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik, moms, avstämning och API
+npm test               # 193 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik, moms, avstämning, bokslut och API
 ```
 
 Testerna behöver databasen `bokforing_test` och rollerna `app_owner` (ägare) och `app_user` (appen). Se `test/helpers.ts`.
@@ -149,6 +149,20 @@ På kopian gör Bok det en redovisningskonsult gör varje månad:
 - Saldot på skattekontot 1630 visas, för att jämföras med Skatteverket.
 
 Sidan visar också resultatet hittills, bolagsskatten om året slutade i dag (20,6 %, före bokslutsdispositioner), banken och momsen enligt bokföringen, och balansräkningen med årets resultat som skillnad mellan sidorna. Behörigheten `bookkeeping` räcker.
+
+## Bokslut
+
+Under **Bokslut** räknar Bok fram bokslutet för ett aktiebolag enligt K2 på kopian av huvudboken. Utan val visas det senaste avslutade året som saknar bokslut, annars innevarande år som förhandsvisning.
+
+- **Avskrivningar enligt plan:** linjärt på fem år (20 % per år) för maskiner, inventarier, installationer, bilar och datorer (1210–1259). Ingående anskaffningsvärde skrivs av ett helt år, årets köp från köpmånaden. Det som redan bokats som avskrivning under året räknas bort.
+- **Periodiseringar:** läggs in för hand (förutbetald eller upplupen kostnad eller intäkt) och bokförs mot 1790 och 2990.
+- **Periodiseringsfond:** högst 25 % av överskottet. Fonder äldre än sex år återförs. Schablonintäkten räknas på fonderna vid årets ingång med statslåneräntan den 30 november året före, som du anger, lägst 0,5 %.
+- **Bolagsskatt:** ej avdragsgilla kostnader (t.ex. 6072, 6992, 8423) läggs tillbaka, skattefria intäkter (8314) dras av, underskott från föregående år dras av, överskottet avrundas nedåt till hela hundratal kronor och beskattas med 20,6 %.
+- **Årets resultat** förs till 2099.
+
+**Bokför bokslutet i Fortnox** skapar verifikationerna, daterade sista dagen i räkenskapsåret, i samma serie som kvittona. Det går först när året är slut, kopian är hämtad de senaste två timmarna och perioden inte är låst. Förslaget fryses när bokföringen startar. Stoppas den halvvägs skickar ett nytt försök samma verifikationer, och det som redan skapats hittas via vårt id. Ett år där 8910 eller 8999 redan är bokförda räknas som avslutat.
+
+Skatten räknas förenklat. Bok varnar för det som kräver mer, t.ex. resultat från värdepapper och höga räntekostnader. Årsredovisning och INK2 kommer härnäst.
 
 ## Lär av Fortnox
 

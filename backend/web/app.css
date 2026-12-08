@@ -259,3 +259,6 @@ table.weeks td:nth-child(3){width:40%}
 @media (max-width:640px){.nextstep{flex-direction:column;align-items:flex-start}}
 
 .bsheet{display:grid;grid-template-columns:1fr 1fr;gap:28px}@media(max-width:760px){.bsheet{grid-template-columns:1fr}}
+.ye{display:grid;grid-template-columns:1.1fr 1fr;gap:16px;align-items:start}@media(max-width:900px){.ye{grid-template-columns:1fr}}
+tr.tot td{font-weight:600;border-top:1px solid var(--ln)}
+.vlines{table-layout:fixed}.vlines td.num{width:130px}

@@ -93,6 +93,7 @@ Prova sedan i ett testbolag hos Fortnox innan ditt riktiga bolag kopplas:
 3. Stoppa appen mitt i en bokning (`docker compose stop app`) och starta igen. Bokningen ska hittas via vårt id och inte skapas två gånger.
 4. Lås en period i Fortnox och bokför ett underlag i den. Det ska stoppas, inte bokas.
 5. Öppna **Avstämning** och tryck **Hämta bokföringen**. Jämför sedan med Fortnox: antalet verifikationer i räkenskapsåret, saldot på 1930 och balansräkningen. Saknas ingående balanser (Fortnox fält `BalanceBroughtForward`, markerat `VERIFIERA`) varnar Bok för det.
+6. Bokslutet: öppna **Bokslut** för ett år som redan är avslutat i Fortnox. Det ska stå att bokslutet redan är gjort. Prova att bokföra ett bokslut först i ett testbolag, och kontrollera att Fortnox har kontot för årets periodiseringsfond (BAS 2126 för 2026, markerat `VERIFIERA`).
 
 ## 5. Slå på LLM-tolkningen
 

@@ -73,7 +73,10 @@ export class MemoryLedger implements LedgerPort {
     return [y, y - 1].map((n) => ({ id: String(n), from: `${n}-01-01`, to: `${n}-12-31` }));
   }
   private allVouchers() {
-    const booked = this.rows.length ? [{ externalId: 'BOK', date: this.rows[0]!.date, description: 'Bokfört av Bok', referenceType: 'MANUAL', rows: this.rows }] : [];
+    // Det Bok bokfört, en verifikation per dag. Varje verifikation går jämnt ut, så summan per dag gör det också.
+    const byDate = new Map<string, typeof this.rows>();
+    for (const r of this.rows) byDate.set(r.date, [...(byDate.get(r.date) ?? []), r]);
+    const booked = [...byDate].map(([date, rows]) => ({ externalId: `BOK${date}`, date, description: 'Bokfört av Bok', referenceType: 'MANUAL', rows }));
     return demoLedgerVouchers(this.history, this.voucherHist, booked);
   }
   async accounts(yearId: string): Promise<LedgerAccount[]> {
@@ -87,7 +90,7 @@ export class MemoryLedger implements LedgerPort {
     }
     ib.set(2091, (ib.get(2091) ?? 0) + result);
     const numbers = new Set([...Object.keys(DEMO_ACCOUNT_NAMES).map(Number), ...ib.keys()]);
-    return [...numbers].map((n) => ({ number: n, name: DEMO_ACCOUNT_NAMES[n] ?? `Konto ${n}`, ibOre: n < 3000 ? ib.get(n) ?? 0 : null, sru: null }));
+    return [...numbers].map((n) => ({ number: n, name: DEMO_ACCOUNT_NAMES[n] ?? (n >= 2111 && n <= 2149 ? `Periodiseringsfond ${2000 + n - 2100}` : `Konto ${n}`), ibOre: n < 3000 ? ib.get(n) ?? 0 : null, sru: null }));
   }
   async yearVouchers(year: LedgerYear, known: Set<string>) {
     return this.allVouchers()

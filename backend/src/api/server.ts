@@ -20,6 +20,7 @@ import { approveLearnedRules, historyStatus, startHistoryImport } from '../servi
 import { computeVat, vatOverview, vatPeriodDetail } from '../services/vat.js';
 import { receivables } from '../services/receivables.js';
 import { closingStatus, startLedgerSync } from '../services/ledger-copy.js';
+import { postYearEnd, saveYearEndDraft, yearEndStatus } from '../services/yearend.js';
 import type { DocumentStore } from '../storage/documents.js';
 import type { ExtractionWorker } from '../extraction/worker.js';
 
@@ -713,6 +714,28 @@ export function buildApp(deps: AppDeps) {
     if (!a) return;
     const { syncId } = await startLedgerSync(db, deps.ledgerFor(a.clientId), a.u.name, a.clientId);
     return reply.code(202).send({ syncId });
+  });
+
+  // Bokslutet: förslag, utkast och bokföring i Fortnox.
+  app.get('/clients/:clientId/year-end', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    return yearEndStatus(db, a.clientId, (req.query as { year?: string }).year || undefined);
+  });
+  app.put('/clients/:clientId/year-end/:yearId', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    await saveYearEndDraft(db, a.u.name, a.clientId, (req.params as { yearId: string }).yearId, req.body);
+    return yearEndStatus(db, a.clientId, (req.params as { yearId: string }).yearId);
+  });
+  app.post('/clients/:clientId/year-end/:yearId/post', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    const ledger = deps.ledgerFor(a.clientId);
+    const r = await postYearEnd(db, ledger, a.u.name, a.clientId, (req.params as { yearId: string }).yearId);
+    // Läs in de nya verifikationerna, så att avstämningen och bokslutet visar läget i Fortnox.
+    if (r.status === 'done') startLedgerSync(db, ledger, a.u.name, a.clientId).then((x) => x.done).catch(() => {});
+    return r;
   });
 
   // Leverantörer med regelversioner. Versioner som väntar på godkännande syns för alla utom den som föreslog.

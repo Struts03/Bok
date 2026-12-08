@@ -143,6 +143,7 @@ async function route() {
     else if ((r = m(/^#\/k\/([\w-]+)\/moms(?:\/(\d{4}-\d{2}-\d{2}))?$/))) await viewVat(r[1], r[2]);
     else if ((r = m(/^#\/k\/([\w-]+)\/kundfakturor$/))) await viewReceivables(r[1]);
     else if ((r = m(/^#\/k\/([\w-]+)\/avstamning$/))) await viewClosing(r[1]);
+    else if ((r = m(/^#\/k\/([\w-]+)\/bokslut(?:\/(\d{4}))?$/))) await viewYearEnd(r[1], r[2]);
     else await viewQueue();
   } catch (e) {
     if (e.message === 'Inte inloggad') return;
@@ -167,7 +168,7 @@ function shell(content, active = location.hash) {
       <div class="grp">Klienter</div>
       ${S.clients.map((c) => h`
         ${nl(`#/k/${c.id}/underlag`, c.name, c.open_invoices + c.open_documents ? h`<b>${c.open_invoices + c.open_documents}</b>` : '')}
-        ${active.startsWith(`#/k/${c.id}`) ? h`${nl(`#/k/${c.id}/bank`, h`<span class="mut" style="padding-left:10px">Bank</span>`, c.open_bank ? h`<b>${c.open_bank}</b>` : '')}${nl(`#/k/${c.id}/kundfakturor`, h`<span class="mut" style="padding-left:10px">Kundfakturor</span>`)}${nl(`#/k/${c.id}/moms`, h`<span class="mut" style="padding-left:10px">Moms</span>`)}${nl(`#/k/${c.id}/avstamning`, h`<span class="mut" style="padding-left:10px">Avstämning</span>`)}${nl(`#/k/${c.id}/utfall`, h`<span class="mut" style="padding-left:10px">Utfall</span>`)}${nl(`#/k/${c.id}/leverantorer`, h`<span class="mut" style="padding-left:10px">Leverantörer och regler</span>`)}${nl(`#/k/${c.id}/kunder`, h`<span class="mut" style="padding-left:10px">Kundens användare</span>`)}${nl(`#/k/${c.id}/installningar`, h`<span class="mut" style="padding-left:10px">Inställningar</span>`)}` : ''}`)}
+        ${active.startsWith(`#/k/${c.id}`) ? h`${nl(`#/k/${c.id}/bank`, h`<span class="mut" style="padding-left:10px">Bank</span>`, c.open_bank ? h`<b>${c.open_bank}</b>` : '')}${nl(`#/k/${c.id}/kundfakturor`, h`<span class="mut" style="padding-left:10px">Kundfakturor</span>`)}${nl(`#/k/${c.id}/moms`, h`<span class="mut" style="padding-left:10px">Moms</span>`)}${nl(`#/k/${c.id}/avstamning`, h`<span class="mut" style="padding-left:10px">Avstämning</span>`)}${nl(`#/k/${c.id}/bokslut`, h`<span class="mut" style="padding-left:10px">Bokslut</span>`)}${nl(`#/k/${c.id}/utfall`, h`<span class="mut" style="padding-left:10px">Utfall</span>`)}${nl(`#/k/${c.id}/leverantorer`, h`<span class="mut" style="padding-left:10px">Leverantörer och regler</span>`)}${nl(`#/k/${c.id}/kunder`, h`<span class="mut" style="padding-left:10px">Kundens användare</span>`)}${nl(`#/k/${c.id}/installningar`, h`<span class="mut" style="padding-left:10px">Inställningar</span>`)}` : ''}`)}
       <div class="who"><span class="who-name">${S.me.name}<br></span><button class="back" data-act="logout">Logga ut</button></div>
     </nav>
     <main id="main" tabindex="-1">${content}</main></div>`);
@@ -1075,6 +1076,113 @@ async function viewClosing(clientId) {
     await viewClosing(clientId);
   };
   if (running) setTimeout(() => { if (location.hash === here) viewClosing(clientId).catch(fail); }, 2500);
+}
+
+/* ---------- Bokslut ---------- */
+const ACCRUALS = { prepaid_cost: 'Förutbetald kostnad', accrued_cost: 'Upplupen kostnad', accrued_income: 'Upplupen intäkt', prepaid_income: 'Förutbetald intäkt' };
+const ACCRUAL_HELP = { prepaid_cost: 'betald i år, hör till nästa år', accrued_cost: 'hör till i år, faktureras nästa år', accrued_income: 'intjänad i år, faktureras nästa år', prepaid_income: 'fakturerad i år, hör till nästa år' };
+const YE_NAMES = { 1219: 'Ack. avskrivningar maskiner', 1229: 'Ack. avskrivningar inventarier', 1239: 'Ack. avskrivningar installationer', 1249: 'Ack. avskrivningar bilar', 1259: 'Ack. avskrivningar datorer',
+  1790: 'Förutbetalda kostnader och upplupna intäkter', 2099: 'Årets resultat', 2512: 'Beräknad inkomstskatt', 2990: 'Upplupna kostnader och förutbetalda intäkter',
+  7831: 'Avskrivning maskiner', 7832: 'Avskrivning inventarier', 7833: 'Avskrivning installationer', 7834: 'Avskrivning bilar', 7835: 'Avskrivning datorer',
+  8811: 'Avsättning till periodiseringsfond', 8819: 'Återföring från periodiseringsfond', 8910: 'Skatt på årets resultat', 8999: 'Årets resultat' };
+const yeName = (a) => YE_NAMES[a] ?? (a >= 2111 && a <= 2149 ? `Periodiseringsfond ${2000 + a - 2100}` : '');
+const parseKr = (v) => Math.round(Number(String(v ?? '').replace(/\s/g, '').replace(',', '.')) * 100);
+
+async function viewYearEnd(clientId, yearId) {
+  const c = client(clientId);
+  if (!c) throw new Error('Klienten finns inte eller du saknar behörighet');
+  const r = await api('GET', `/clients/${clientId}/year-end${yearId ? `?year=${yearId}` : ''}`);
+  const here = `#/k/${clientId}/bokslut${yearId ? `/${yearId}` : ''}`;
+  if (!r.year) {
+    shell(h`<div class="fadein"><div class="top"><div><h1>Bokslut</h1><div class="sub">${c.name}</div></div></div>
+      <div class="card stack3"><b>Bok behöver bokföringen först</b><span class="small mut">Bokslutet räknas på Boks kopia av bokföringen i Fortnox. Hämta den under Avstämning.</span>
+      <div><a class="btn pri" href="#/k/${clientId}/avstamning">Till avstämningen</a></div></div></div>`, here);
+    return;
+  }
+  const y = r.year;
+  const f = r.figures;
+  const tabs = h`<div style="display:flex;gap:6px;flex-wrap:wrap;margin:14px 0">${r.years.map((x) => h`<a style="text-decoration:none" class="btn ${x.id === y.id ? 'pri' : 'ghost'} sm" href="#/k/${clientId}/bokslut/${x.id}">${x.from.slice(0, 4) === x.to.slice(0, 4) ? x.from.slice(0, 4) : `${x.from.slice(0, 7)} – ${x.to.slice(0, 7)}`}${x.closed ? ' · klart' : ''}</a>`)}</div>`;
+  const sub = r.phase === 'done' ? 'Bokslutet är bokfört' : r.phase === 'ready' ? `Räkenskapsåret slutade ${longDate(y.to)}` : `Förhandsvisning: räkenskapsåret slutar ${longDate(y.to)}`;
+  const head = h`<div class="top"><div><h1>Bokslut ${y.to.slice(0, 4)}</h1><div class="sub">${c.name} · ${sub}${r.syncedAt ? ` · bokföringen hämtad ${when(r.syncedAt)}` : ''}</div></div></div>`;
+  if (r.phase === 'done') {
+    shell(h`<div class="fadein">${head}${tabs}<div class="card stack3"><b>${r.posting?.status === 'done' ? `Bokslutet bokfördes av ${r.posting.startedBy} ${when(r.posting.finishedAt)}` : 'Bokslutet är redan gjort i Fortnox'}</b>
+      <span class="small mut">${r.posting?.status === 'done' ? `Verifikationer i Fortnox: ${r.posting.refs.join(', ')}.` : 'Bolagsskatt eller årets resultat är bokförda för året (8910 eller 8999).'} Nästa steg är årsredovisningen och inkomstdeklarationen INK2.</span></div></div>`, here);
+    return;
+  }
+  const save = async (patch) => {
+    await api('PUT', `/clients/${clientId}/year-end/${y.id}`, { ...r.inputs, ...patch });
+    await viewYearEnd(clientId, y.id);
+  };
+  const failed = r.posting?.status === 'failed';
+  const canPost = r.phase === 'ready' && !r.needs.length && r.vouchers.length;
+  const kpi = (n, l, cmt, style = '') => h`<div class="card kpi"><div class="n" style="${style}">${wholeKr(n)} <small>kr</small></div><div class="l">${l}</div><div class="c">${cmt}</div></div>`;
+  shell(h`<div class="fadein">${head}${tabs}
+    ${r.needs.map((n) => h`<div class="card nextstep" style="margin-bottom:12px"><div><b>Behöver ett svar från dig</b><div class="small mut">${n}</div></div><button class="btn pri" data-act="inputs">Ange</button></div>`)}
+    ${failed ? h`<div class="card nextstep" style="margin-bottom:12px;border-color:var(--red)"><div><b>Bokföringen i Fortnox stoppades</b><div class="small mut">${r.posting.error}. ${r.posting.refs.some(Boolean) ? `Redan skapade: ${r.posting.refs.filter(Boolean).join(', ')}. Ett nytt försök skapar bara resten.` : 'Inget skapades i Fortnox.'}</div></div><button class="btn pri" data-act="post">Försök igen</button></div>` : ''}
+    <div class="kpis">
+      ${kpi(f.resultBeforeDispOre, 'Resultat före bokslutsdispositioner', 'efter avskrivningar och periodiseringar')}
+      ${kpi(f.fundOre, 'Avsättning till periodiseringsfond', f.fundOre === f.maxFundOre ? 'högsta tillåtna, 25 %' : `högst ${wholeKr(f.maxFundOre)} kr`)}
+      ${kpi(f.taxOre, 'Bolagsskatt', `20,6 % av ${wholeKr(f.taxableOre)} kr`)}
+      ${kpi(f.resultAfterTaxOre, 'Årets resultat', 'efter skatt, kan delas ut eller balanseras', f.resultAfterTaxOre < 0 ? 'color:var(--red)' : '')}
+    </div>
+    ${r.warnings.length ? h`<div class="card stack3" style="margin-bottom:16px"><b>Att tänka på</b><ul class="chk">${r.warnings.map((w) => h`<li><span class="ic warn">!</span><span>${w}</span></li>`)}</ul></div>` : ''}
+    <div class="ye">
+      <div class="card"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px"><b>Skatteberäkning</b><button class="btn sm ghost" data-act="inputs">Ändra underlag</button></div>
+        <table style="margin-top:8px"><tbody>${r.taxLines.map((t) => h`<tr${t.total ? new Raw(' class="tot"') : ''}><td>${t.label}${t.note ? h`<div class="small mut">${t.note}</div>` : ''}</td><td class="num nw">${wholeKr(t.ore)} kr</td></tr>`)}</tbody></table>
+        <div class="small mut" style="margin-top:8px">Underskott från föregående år: ${wholeKr(r.inputs.lossCarryForwardOre)} kr${r.inputs.govRatePct != null ? ` · statslåneränta ${String(r.inputs.govRatePct).replace('.', ',')} %` : ''}${r.inputs.depreciate ? '' : ' · avskrivningar avstängda'}</div></div>
+      <div class="stack3">
+        <div class="card"><b>Avskrivningar enligt plan</b>
+          ${r.assets.length ? h`<table style="margin-top:8px"><thead><tr><th>Grupp</th><th class="num">Bokfört värde</th><th class="num">Avskrivning</th></tr></thead><tbody>${r.assets.map((a) => h`<tr><td>${a.name}<div class="small mut">${a.from}–${a.acc}${a.bookedOre ? `, ${wholeKr(a.bookedOre)} kr redan bokat i år` : ''}</div></td><td class="num">${wholeKr(a.bookValueOre)}</td><td class="num">${wholeKr(a.depreciationOre)}</td></tr>`)}</tbody></table>
+            <div class="small mut" style="margin-top:6px">Linjärt på fem år (20 % per år) enligt K2, årets köp från köpmånaden.</div>`
+          : h`<div class="small mut" style="margin-top:6px">${r.inputs.depreciate ? 'Inga inventarier eller maskiner på 1210–1259.' : 'Avstängda under Ändra underlag.'}</div>`}</div>
+        <div class="card"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px"><b>Periodiseringar</b>${r.phase !== 'done' ? h`<button class="btn sm ghost" data-act="accrual">Lägg till</button>` : ''}</div>
+          ${r.inputs.accruals.length ? h`<table style="margin-top:8px"><tbody>${r.inputs.accruals.map((a, i) => h`<tr><td>${a.text}<div class="small mut">${ACCRUALS[a.kind]}, konto ${a.account}</div></td><td class="num nw">${wholeKr(a.amountOre)} kr</td><td style="width:30px"><button class="btn sm ghost" data-rm="${i}" title="Ta bort">×</button></td></tr>`)}</tbody></table>`
+          : h`<div class="small mut" style="margin-top:6px">Kostnader eller intäkter som hör till ett annat år, t.ex. en årslicens betald i förskott eller en faktura för december som kommer i januari. Under 5 000 kr behövs inga enligt K2.</div>`}</div>
+        ${r.funds.length ? h`<div class="card"><b>Periodiseringsfonder</b><table style="margin-top:8px"><tbody>${r.funds.map((x) => h`<tr><td>${x.name || yeName(x.account)}<div class="small mut">${x.account} · återförs senast ${x.year + 6}</div></td><td class="num">${wholeKr(x.ore)} kr</td></tr>`)}</tbody></table></div>` : ''}
+      </div>
+    </div>
+    <div class="card" style="margin-top:16px"><b>Bokslutsverifikationer</b><div class="small mut">Daterade ${longDate(y.to)}, i serie ${r.series ?? 'A'}. Bokförs i Fortnox när du trycker på knappen, inte förr.</div>
+      ${r.vouchers.map((v) => h`<div style="margin-top:12px"><div style="font-weight:500;font-size:14px">${v.description}</div><table class="small vlines"><tbody>${v.lines.map((l) => h`<tr><td class="nw" style="width:52px">${l.account}</td><td>${yeName(l.account)}</td><td class="num">${l.debitOre ? wholeKr(l.debitOre) : ''}</td><td class="num">${l.creditOre ? wholeKr(l.creditOre) : ''}</td></tr>`)}</tbody></table></div>`)}
+      <div class="acts" style="margin-top:16px">${r.phase === 'ready' ? h`<button class="btn pri" data-act="post" ${canPost && !failed ? '' : new Raw('disabled')}>Bokför bokslutet i Fortnox</button>` : h`<span class="small mut">Kan bokföras efter ${longDate(y.to)}. Siffrorna ändras tills dess.</span>`}</div></div>
+    <p class="small mut" style="margin-top:14px">Skatten räknas förenklat: ej avdragsgilla kostnader, skattefria intäkter, schablonintäkt, underskott och periodiseringsfond. Lämnas INK2 med fler justeringar ändras skatten. Bokslutet görs enligt K2.</p>
+  </div>`, here);
+
+  for (const b of document.querySelectorAll('[data-act=inputs]')) b.onclick = async () => {
+    const v = await ask({ title: 'Underlag för skatten', text: 'Sparas för året. Förslaget räknas om direkt.', ok: 'Spara', fields: [
+      { name: 'loss', label: 'Underskott från föregående år (kr)', value: r.inputs.lossCarryForwardOre ? String(r.inputs.lossCarryForwardOre / 100) : '0', inputmode: 'decimal' },
+      { name: 'rate', label: `Statslåneräntan 30 november ${Number(y.to.slice(0, 4)) - 1} (%)`, value: r.inputs.govRatePct == null ? '' : String(r.inputs.govRatePct).replace('.', ','), inputmode: 'decimal' },
+      { name: 'fund', label: 'Avsättning till periodiseringsfond', value: r.inputs.fundAllocation === 'max' ? 'max' : r.inputs.fundAllocation === 0 ? 'none' : 'amount', options: [['max', 'Högsta tillåtna (25 %)'], ['none', 'Ingen'], ['amount', 'Eget belopp']] },
+      { name: 'fundKr', label: 'Eget belopp (kr)', value: typeof r.inputs.fundAllocation === 'number' ? String(r.inputs.fundAllocation / 100) : '', inputmode: 'decimal' },
+      { name: 'dep', label: 'Avskrivningar', value: r.inputs.depreciate ? '1' : '0', options: [['1', 'Enligt plan, 20 % per år'], ['0', 'Inga (redan bokade eller görs på annat sätt)']] },
+    ] });
+    if (!v) return;
+    const rate = v.rate.trim() === '' ? null : Number(v.rate.replace(',', '.'));
+    await save({ lossCarryForwardOre: parseKr(v.loss) || 0, govRatePct: rate, depreciate: v.dep === '1',
+      fundAllocation: v.fund === 'max' ? 'max' : v.fund === 'none' ? 0 : parseKr(v.fundKr) || 0 }).catch(fail);
+  };
+  const acc = $('[data-act=accrual]');
+  if (acc) acc.onclick = async () => {
+    const v = await ask({ title: 'Lägg till periodisering', ok: 'Lägg till', fields: [
+      { name: 'kind', label: 'Slag', value: 'prepaid_cost', options: Object.entries(ACCRUALS).map(([k, t]) => [k, `${t}: ${ACCRUAL_HELP[k]}`]) },
+      { name: 'text', label: 'Vad gäller det', value: '', required: true },
+      { name: 'account', label: 'Kostnads- eller intäktskonto', value: '', required: true, inputmode: 'numeric' },
+      { name: 'amount', label: 'Belopp utan moms (kr)', value: '', required: true, inputmode: 'decimal' },
+    ] });
+    if (!v) return;
+    await save({ accruals: [...r.inputs.accruals, { kind: v.kind, text: v.text.trim(), account: Number(v.account.replace(/\s/g, '')), amountOre: parseKr(v.amount) }] }).catch(fail);
+  };
+  for (const b of document.querySelectorAll('[data-rm]')) b.onclick = () => save({ accruals: r.inputs.accruals.filter((_, i) => i !== Number(b.dataset.rm)) }).catch(fail);
+  for (const b of document.querySelectorAll('[data-act=post]')) b.onclick = async () => {
+    const ok = await ask({ title: `Bokför bokslutet ${y.to.slice(0, 4)}`, ok: 'Bokför i Fortnox',
+      text: `${plural(r.vouchers.length, 'verifikation', 'verifikationer')} skapas i Fortnox med datum ${y.to}: ${r.vouchers.map((x) => x.description.toLowerCase()).join(', ')}. Bolagsskatt ${wholeKr(f.taxOre)} kr. De kan bara ändras i Fortnox efteråt.` });
+    if (!ok) return;
+    b.disabled = true;
+    try {
+      const res = await api('POST', `/clients/${clientId}/year-end/${y.id}/post`);
+      toast(res.status === 'done' ? `Bokslutet är bokfört: ${res.refs.join(', ')}` : `Stoppades: ${res.error}`);
+    } catch (e) { fail(e); }
+    await viewYearEnd(clientId, y.id);
+  };
 }
 
 /* ---------- Moms ---------- */

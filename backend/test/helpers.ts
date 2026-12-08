@@ -130,9 +130,14 @@ export class FakeLedger implements LedgerPort {
     inv.booked = true;
   }
 
+  /** Nästa verifikation skapas men svaret uteblir (timeout efter att den skapats). */
+  failNextVoucher = false;
   async createVoucher(p: VoucherPayload, marker: string): Promise<LedgerRef> {
+    const fail = this.failNextVoucher;
+    this.failNextVoucher = false;
     const number = this.vouchers.filter((v) => v.series === p.series).length + 1;
     this.vouchers.push({ series: p.series, number, description: `${p.description} · ref ${marker}` });
+    if (fail) throw new LedgerUncertain('Timeout efter att verifikationen skapats');
     return { kind: 'voucher', series: p.series, number, year: 2026 };
   }
 

@@ -113,6 +113,10 @@ export function demoLedgerVouchers(history: HistoryInvoice[], vouchers: HistoryV
   const t = today.toISOString().slice(0, 10);
   const plus = (d: string, n: number) => new Date(Date.parse(d) + n * 86_400_000).toISOString().slice(0, 10);
   const out: HistoryVoucher[] = [...vouchers, ...booked];
+  // Två datorer köpta förra året: skrivs av på fem år i bokslutet.
+  const y1 = today.getUTCFullYear() - 1;
+  out.push({ externalId: `D${y1}`, date: `${y1}-03-10`, description: 'Datorer, Kontorsdata Norden AB', referenceType: 'MANUAL',
+    rows: [{ account: 1250, debitOre: 3_480_000, creditOre: 0 }, { account: 2641, debitOre: 870_000, creditOre: 0 }, { account: 1930, debitOre: 0, creditOre: 4_350_000 }] });
   for (const i of history.filter((x) => x.currency === 'SEK')) {
     out.push({ externalId: `L${i.externalId}`, date: i.date, description: `Leverantörsfaktura ${i.supplierName}`, referenceType: 'SUPPLIERINVOICE', rows: i.rows });
     if (plus(i.date, 25) < t) {
@@ -154,7 +158,7 @@ export function demoLedgerVouchers(history: HistoryInvoice[], vouchers: HistoryV
 /** Kontonamn i demon, enligt BAS. */
 export const DEMO_ACCOUNT_NAMES: Record<number, string> = {
   1510: 'Kundfordringar', 1630: 'Avräkning för skatter och avgifter (skattekonto)', 1930: 'Företagskonto', 2081: 'Aktiekapital', 2091: 'Balanserad vinst eller förlust',
-  2440: 'Leverantörsskulder', 2611: 'Utgående moms på försäljning inom Sverige, 25 %', 2614: 'Utgående moms omvänd skattskyldighet, 25 %', 2641: 'Debiterad ingående moms',
+  1250: 'Datorer', 1259: 'Ackumulerade avskrivningar på datorer', 1790: 'Övriga förutbetalda kostnader och upplupna intäkter', 2099: 'Årets resultat', 2512: 'Beräknad inkomstskatt', 2990: 'Övriga upplupna kostnader och förutbetalda intäkter', 2440: 'Leverantörsskulder', 2611: 'Utgående moms på försäljning inom Sverige, 25 %', 2614: 'Utgående moms omvänd skattskyldighet, 25 %', 2641: 'Debiterad ingående moms',
   2645: 'Beräknad ingående moms på förvärv från utlandet', 2650: 'Redovisningskonto för moms', 2893: 'Skulder till närstående personer',
   3001: 'Försäljning inom Sverige, 25 % moms', 5010: 'Lokalhyra', 5410: 'Förbrukningsinventarier', 5611: 'Drivmedel för personbilar', 5615: 'Leasing av personbilar',
   5800: 'Resekostnader', 6110: 'Kontorsmateriel', 6212: 'Mobiltelefon', 6530: 'Redovisningstjänster', 6540: 'IT-tjänster',

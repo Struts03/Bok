@@ -29,7 +29,7 @@ Se `backend/DRIFT.md`: Docker Compose, uppläggning av eget bolag, Fortnox-verif
 
 ## Status
 
-- 147 tester, alla med syntetisk data. Arbetsytan och kundappen är dessutom provkörda i webbläsare på dator och mobil.
+- 155 tester, alla med syntetisk data. Arbetsytan och kundappen är dessutom provkörda i webbläsare på dator och mobil.
 - Fortnox-kopplingen är inte verifierad mot det riktiga API:t. Allt som behöver kontrolleras är markerat `VERIFIERA` i `backend/src/fortnox/endpoints.ts`.
 - LLM-steget i tolkningen är inte testat mot det riktiga API:t.
 - Tolkningen är bara prövad på syntetiska fakturor.

@@ -23,7 +23,7 @@ npm start              # API på :3000, tolkning och utkorg var 2:a sekund
 ```
 
 ```bash
-npm test               # 147 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet och API
+npm test               # 155 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet och API
 ```
 
 Testerna behöver databasen `bokforing_test` och rollerna `app_owner` (ägare) och `app_user` (appen). Se `test/helpers.ts`.
@@ -99,6 +99,12 @@ Inte byggt än: inbetalningar matchas inte mot kundfakturor i Fortnox (de går t
   - Adressen kan bytas om den spridits till fel personer.
 
 Mejlen tas emot av `POST /inbound/email` som rått mejl (`message/rfc822`) med `Authorization: Bearer <INBOUND_EMAIL_SECRET>` och mottagaren i `x-bok-to`. `deploy/email-worker.js` är en färdig Cloudflare Email Worker som gör det; se DRIFT.md. Adressens slumpade del gör den svår att gissa, men den som har adressen kan skicka underlag, precis som till en vanlig fakturabrevlåda.
+
+## Utfall och fel efter automatik
+
+Sidan **Utfall** per bolag visar för 7, 30 eller 90 dagar hur stor andel som gick automatiskt, hur ofta förslagen godkändes utan ändrat konto, hur många automatiska bokningar som blev fel och hur många bankrader som avgjordes utan en människa, vecka för vecka. Under **Nästa steg** står vad siffrorna betyder: att stoppa om en automatisk bokning blev fel, att se över regler där kontot ändrats, att en regel som stämt varje gång (minst tre) kan bli automatisk, och vilken gräns som hade låtit fler gå automatiskt om förslagen var rätt. Under tio avgjorda underlag dras inga slutsatser.
+
+En automatiskt bokad faktura kan markeras **Bokades fel** med typ av fel och en kommentar. Rättelsen görs i Fortnox. Felet sparas, och leverantörens regel får en ny version som bara föreslår, så att nästa underlag från leverantören granskas.
 
 ## Regler som lär sig
 

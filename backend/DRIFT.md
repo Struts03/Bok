@@ -123,9 +123,9 @@ Mejl utan bilaga men med ett digitalt kvitto i texten sparas som PDF och tolkas.
 
 | Fas | Inställning | Vad du gör |
 |---|---|---|
-| Skuggläge, 2–4 veckor | `--gräns 0` | Ladda upp allt. Godkänn eller rätta varje förslag. Notera hur ofta förslaget var rätt. |
-| Låg gräns | Gräns 500–1 000 kr | Godkänn regler för återkommande leverantörer (abonnemang, telefon, programvara). Titta igenom det som bokförts automatiskt varje vecka. |
-| Höj | Gräns efter utfall | Höj när ingenting automatiskt har behövt rättas på en månad. |
+| Skuggläge, 2–4 veckor | `--gräns 0` | Ladda upp allt. Godkänn eller rätta varje förslag. **Utfall** visar hur ofta förslaget var rätt. |
+| Låg gräns | Gräns 500–1 000 kr | Godkänn regler för återkommande leverantörer (abonnemang, telefon, programvara). Titta igenom det som bokförts automatiskt varje vecka och markera fel med **Bokades fel**; leverantörens regel går då tillbaka till förslag. |
+| Höj | Gräns efter utfall | Höj när ingenting automatiskt har behövt rättas på en månad. **Utfall** föreslår en gräns när förslagen över den nuvarande varit rätt. |
 
 Gränsen ändras under **Inställningar** och varje ändring loggas med värdet före och efter. Oavsett gräns går de här till granskning:
 

@@ -23,7 +23,7 @@ npm start              # API på :3000, tolkning och utkorg var 2:a sekund
 ```
 
 ```bash
-npm test               # 162 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet och API
+npm test               # 165 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet och API
 ```
 
 Testerna behöver databasen `bokforing_test` och rollerna `app_owner` (ägare) och `app_user` (appen). Se `test/helpers.ts`.
@@ -184,19 +184,21 @@ Inte gjort än: fakturor på flera sidor med radspecifikation, utländska format
 
 Alla fall ovan har tester i `test/flow.test.ts`.
 
-## Inte verifierat mot Fortnox
+## Kontrollerat mot Fortnox dokumentation
 
-Fortnox API har inte gått att nå från utvecklingsmiljön, och det finns inget testbolag ännu. Allt som rör Fortnox format är samlat i `src/fortnox/endpoints.ts` och markerat `VERIFIERA`. Det gäller särskilt:
+Den 8 december 2026 kontrollerades kopplingen mot Fortnox OpenAPI-specifikation och guiderna om behörighet, scopes och rate limits. Sökvägar, fältnamn och scopenamn stämmer. Två saker rättades:
 
-1. OAuth-adresser, scopenamn, livslängd för token och om refresh-token roterar.
+- **Betalning av leverantörsfaktura:** Fortnox har inget fält för bankkonto på betalningen. Kontot styrs av betalsättet, så Bok väljer det betalsätt i Fortnox som bokför på bankkontot (bankgiro först). Finns inget sådant stoppas betalningen med ett tydligt fel.
+- **Kopplingen:** PKCE skickas alltid, eftersom Fortnox kräver det om det är påslaget för appen. Med `FORTNOX_SERVICE_ACCOUNT=1` kopplas bolaget som servicekonto. Det kräver att servicekonto är påslaget för appen och att en systemadministratör i bolaget godkänner.
+
+Leverantörer söks nu med Fortnox filter på organisationsnummer.
+
+Det som återstår går bara att se i ett riktigt bolag. Det är markerat `VERIFIERA` i `src/fortnox/`:
+
+1. Om refresh-token roterar. Bok sparar alltid den nya, så det fungerar i båda fallen.
 2. Om raderna för 2440 och 2641 ska skickas med när en leverantörsfaktura skapas.
-3. Filterparametrar för att söka leverantörsfakturor och verifikationer.
-4. Att `Comments` och `Description` går att skriva och läsa, så att vårt id kan hittas.
-5. Filuppladdning till inkorgen och kopplingen till faktura eller verifikation.
-6. Läsning av låst period.
-7. Betalning av leverantörsfaktura (`/supplierinvoicepayments`): fältnamn, hur bankkontot anges och sökning per faktura.
-
-Adaptern är testad mot en simulerad Fortnox (`test/fortnox-http.test.ts` och `FakeLedger` i `test/helpers.ts`), inte mot den riktiga.
+3. Att vårt id i `Comments` och `Description` syns när posten läses tillbaka.
+4. Att betalningens `InvoiceNumber` ska vara fakturans löpnummer (`GivenNumber`).
 
 ## Måste göras innan riktiga klientdata
 

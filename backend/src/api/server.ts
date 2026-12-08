@@ -688,7 +688,7 @@ export function buildApp(deps: AppDeps) {
     const st = verifyState(deps.stateSecret, q.state);
     if (!st) return reply.code(400).send({ error: 'Ogiltigt eller utgånget state' });
     if (q.error || !q.code) return reply.code(400).send({ error: `Fortnox nekade kopplingen: ${q.error ?? 'kod saknas'}` });
-    const tokens = await deps.oauth.exchangeCode(q.code);
+    const tokens = await deps.oauth.exchangeCode(q.code, q.state);
     await saveConnection(db, deps.cipher, st.c, tokens);
     await withClients(db, [st.c], (tx) =>
       tx.query("INSERT INTO audit_events (client_id, actor, entity, entity_id, action, data) VALUES ($1,$2,'ledger_connection',$1,'connected',$3)",

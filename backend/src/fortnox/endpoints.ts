@@ -1,20 +1,21 @@
 /**
  * Alla Fortnox-adresser och fältnamn som systemet använder, samlade på ett ställe.
  *
- * VERIFIERA: allt i den här filen bygger på Fortnox API så som vi känner till det,
- * men har inte kunnat kontrolleras mot den aktuella API-referensen
- * (https://apps.fortnox.se/apidocs) eller mot ett testbolag. Etapp 0 ska gå igenom
- * varje rad, markera den som verifierad och rätta det som skiljer sig.
+ * Kontrollerat 2026-12-08 mot Fortnox OpenAPI-specifikation (https://apps.fortnox.se/apidocs)
+ * och guiderna om behörighet, scopes och rate limits på fortnox.se/developer: sökvägar,
+ * fältnamn och scopenamn nedan finns där. Det som står kvar som VERIFIERA går bara att
+ * avgöra mot ett riktigt bolag (beteende, inte format).
  */
 
 export const FORTNOX = {
   apiBase: 'https://api.fortnox.se/3',
-  // VERIFIERA: OAuth-adresser, livslängd för token och att refresh-token roterar vid varje förnyelse.
+  // Enligt guiden: token gäller 3 600 s. VERIFIERA: om refresh-token roterar (vi sparar alltid den nya).
   authorizeUrl: 'https://apps.fortnox.se/oauth-v1/auth',
   tokenUrl: 'https://apps.fortnox.se/oauth-v1/token',
-  // VERIFIERA: exakta scopenamn. Bekräftat i Fortnox guide: bookkeeping, supplierinvoice, payment.
+  // Scopenamnen enligt Fortnox scope-tabell. settings täcker låst period och betalsätt.
   scopes: ['bookkeeping', 'supplierinvoice', 'supplier', 'payment', 'inbox', 'connectfile', 'settings', 'companyinformation'],
-  // Enligt Fortnox OpenAPI-specifikation: 25 anrop per 5 sekunder och access-token.
+  // Enligt guiden: 300 anrop per minut per client id och bolag, glidande fönster på 5 s.
+
   rateLimit: { requests: 25, perMs: 5000 },
   requestTimeoutMs: 20000,
 } as const;
@@ -24,33 +25,34 @@ export const PATHS = {
   supplier: (no: string) => `/suppliers/${encodeURIComponent(no)}`,
   supplierInvoices: '/supplierinvoices',
   supplierInvoice: (givenNumber: string) => `/supplierinvoices/${encodeURIComponent(givenNumber)}`,
-  // VERIFIERA: bokföring av leverantörsfaktura som PUT-action.
   supplierInvoiceBookkeep: (givenNumber: string) => `/supplierinvoices/${encodeURIComponent(givenNumber)}/bookkeep`,
   vouchers: '/vouchers',
-  // VERIFIERA: hur en enskild verifikation hämtas (serie, nummer och räkenskapsår).
+  // financialyear är räkenskapsårets id, samma som Voucher.Year i svaren.
   voucher: (series: string, no: number, year: number) => `/vouchers/${encodeURIComponent(series)}/${no}?financialyear=${year}`,
-  // VERIFIERA: filuppladdning till inkorgen och kopplingar mellan fil och faktura/verifikation.
+  // Uppladdning som multipart med fältet file. Svaret har File.Id, som kopplas till fakturan eller verifikationen.
   inbox: '/inbox',
   supplierInvoiceFileConnections: '/supplierinvoicefileconnections',
   voucherFileConnections: '/voucherfileconnections',
-  // VERIFIERA: att låst period kan läsas här och att svaret har EndDate.
+  // Svaret: { LockedPeriod: { EndDate } }.
   lockedPeriod: '/settings/lockedperiod',
   financialYears: '/financialyears',
-  // VERIFIERA: betalning av leverantörsfaktura. InvoiceNumber är fakturans GivenNumber,
-  // och betalningen bokförs med en separat PUT-action precis som fakturan.
+  // Betalning av leverantörsfaktura, bokförs med en separat PUT-action. Kontot styrs av
+  // betalsättet (ModeOfPayment); fältet för konto finns inte på betalningen.
+  // VERIFIERA i ett bolag: att InvoiceNumber ska vara fakturans GivenNumber.
   supplierInvoicePayments: '/supplierinvoicepayments',
   supplierInvoicePayment: (no: string) => `/supplierinvoicepayments/${encodeURIComponent(no)}`,
   supplierInvoicePaymentBookkeep: (no: string) => `/supplierinvoicepayments/${encodeURIComponent(no)}/bookkeep`,
+  modesOfPayments: '/modesofpayments',
 } as const;
 
 /**
  * Fält i Fortnox där vi skriver vårt eget id (marker) så att en bokning kan
- * hittas efter en timeout. VERIFIERA att fälten finns, är skrivbara och syns i läsning.
+ * hittas efter en timeout. Fälten finns och är skrivbara enligt specifikationen.
+ * VERIFIERA i ett bolag: att de syns när posten läses tillbaka.
  */
 export const MARKER_FIELDS = {
   supplierInvoice: 'Comments',
   voucher: 'Description',
-  // VERIFIERA: att Information finns på betalningen. Sökningen efter en betalning
-  // använder faktura, belopp och datum, så markern är bara ett extra spår.
+  // Sökningen efter en betalning använder faktura, belopp och datum, så markern är bara ett extra spår.
   supplierPayment: 'Information',
 } as const;

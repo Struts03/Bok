@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { FortnoxLedger } from '../src/fortnox/adapter.js';
 import { FortnoxHttp } from '../src/fortnox/http.js';
+import { FortnoxOAuth } from '../src/fortnox/oauth.js';
+import { createHash } from 'node:crypto';
 import { LedgerRejected, LedgerUncertain } from '../src/ledger/port.js';
 
 type Handler = (url: string, init: RequestInit) => Response | Promise<Response>;
@@ -117,5 +119,42 @@ describe('FortnoxLedger', () => {
     const { http, calls } = setup(() => json(200, { SupplierInvoice: { GivenNumber: 123, Booked: true } }));
     await new FortnoxLedger(http).bookkeepSupplierInvoice({ kind: 'supplier_invoice', givenNumber: '123', supplierNo: '17' });
     expect(calls.map((c) => c.method)).toEqual(['GET']);
+  });
+
+  it('betalningen bokförs med betalsättet som har bankkontot, och utan betalsätt nekas den', async () => {
+    const pay = { invoiceRef: '123', amountOre: 1_000_000, paymentDate: '2026-12-03', bankAccount: 1930, invoiceId: 'x' };
+    const modes = { ModesOfPayments: [{ Code: 'KONT', AccountNumber: '1910' }, { Code: 'AG', AccountNumber: '1930' }, { Code: 'BG', AccountNumber: '1930' }] };
+    const { http, calls } = setup((url) => (url.includes('/modesofpayments') ? json(200, modes) : json(201, { SupplierInvoicePayment: { Number: 55, InvoiceNumber: 123 } })));
+    const ledger = new FortnoxLedger(http);
+    expect(await ledger.createSupplierPayment(pay, 'BI-X')).toEqual({ kind: 'supplier_payment', number: '55', invoiceRef: '123' });
+    const body = JSON.parse(calls[1]!.body!).SupplierInvoicePayment;
+    expect(body).toEqual({ InvoiceNumber: '123', Amount: 10000, PaymentDate: '2026-12-03', ModeOfPayment: 'BG', Information: 'ref BI-X' });
+    await expect(ledger.createSupplierPayment({ ...pay, bankAccount: 1940 }, 'BI-Y')).rejects.toThrow(/Inget betalsätt i Fortnox bokför på konto 1940/);
+    expect(calls.filter((c) => c.url.includes('/modesofpayments'))).toHaveLength(1);
+  });
+
+  it('leverantör hittas med filtret på organisationsnummer', async () => {
+    const { http, calls } = setup((url) => json(200, { Suppliers: url.includes('organisationnumber=5560000001') ? [{ SupplierNumber: '17', OrganisationNumber: '556000-0001' }] : [] }));
+    expect(await new FortnoxLedger(http).ensureSupplier({ orgnr: '556000-0001', name: 'Nordisk' })).toBe('17');
+    expect(calls.map((c) => new URL(c.url).searchParams.get('organisationnumber'))).toEqual(['556000-0001', '5560000001']);
+  });
+});
+
+describe('FortnoxOAuth', () => {
+  it('PKCE: utmaningen i länken hör ihop med verifieraren som skickas med koden', async () => {
+    let sent = '';
+    const oauth = new FortnoxOAuth({ clientId: 'cid', clientSecret: 'sec', redirectUri: 'https://bok/cb', pkceSecret: 'k' }, (async (_u: string, init: RequestInit) => {
+      sent = String(init.body);
+      return json(200, { access_token: 'a', refresh_token: 'r', expires_in: 3600, scope: 'bookkeeping' });
+    }) as typeof fetch);
+    const u = new URL(oauth.authorizeUrl('state-1'));
+    expect(u.searchParams.get('scope')).toBe('bookkeeping supplierinvoice supplier payment inbox connectfile settings companyinformation');
+    expect(u.searchParams.get('code_challenge_method')).toBe('S256');
+    expect(u.searchParams.get('account_type')).toBeNull();
+    await oauth.exchangeCode('kod', 'state-1');
+    const verifier = new URLSearchParams(sent).get('code_verifier')!;
+    expect(verifier.length).toBeGreaterThanOrEqual(43);
+    expect(createHash('sha256').update(verifier).digest('base64url')).toBe(u.searchParams.get('code_challenge'));
+    expect(new URL(new FortnoxOAuth({ clientId: 'c', clientSecret: 's', redirectUri: 'x:/', serviceAccount: true }).authorizeUrl('s')).searchParams.get('account_type')).toBe('service');
   });
 });

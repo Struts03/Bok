@@ -36,7 +36,7 @@ interface FxVoucher { VoucherSeries: string; VoucherNumber: number; Year: number
 
 /**
  * LedgerPort mot Fortnox för ett klientbolag.
- * VERIFIERA: request- och svarsformat, se endpoints.ts.
+ * Format enligt Fortnox OpenAPI-specifikation, se endpoints.ts.
  */
 export class FortnoxLedger implements LedgerPort {
   constructor(private http: FortnoxHttp) {}
@@ -52,7 +52,14 @@ export class FortnoxLedger implements LedgerPort {
   }
 
   private async findSupplierByOrgnr(orgnr: string): Promise<string | null> {
-    // VERIFIERA: om Fortnox kan filtrera på organisationsnummer. Annars bläddrar vi.
+    // Fortnox filtrerar på organisationsnummer. Svaret kontrolleras ändå, eftersom
+    // org.nr kan vara skrivet med eller utan bindestreck.
+    for (const form of new Set([orgnr, digits(orgnr), digits(orgnr).replace(/^(\d{6})(\d{4})$/, '$1-$2')])) {
+      const r = await this.http.get<{ Suppliers?: FxSupplier[] }>(`${PATHS.suppliers}?${new URLSearchParams({ organisationnumber: form, limit: '500' })}`);
+      const hit = (r.Suppliers ?? []).find((x) => digits(x.OrganisationNumber) === digits(orgnr));
+      if (hit) return hit.SupplierNumber;
+    }
+    // Om filtret inte träffar: bläddra igenom registret.
     for (let page = 1; page < 100; page++) {
       const r = await this.http.get<{ Suppliers?: FxSupplier[]; MetaInformation?: { '@TotalPages'?: number } }>(
         `${PATHS.suppliers}?limit=500&page=${page}`,
@@ -84,7 +91,6 @@ export class FortnoxLedger implements LedgerPort {
   }
 
   async findSupplierInvoice(p: SupplierInvoicePayload, supplierNo: string, marker: string): Promise<LedgerRef | null> {
-    // VERIFIERA: filterparametrar för leverantörsfakturor.
     const q = new URLSearchParams({ suppliernumber: supplierNo, fromdate: p.invoiceDate, todate: p.invoiceDate, limit: '500' });
     const r = await this.http.get<{ SupplierInvoices?: FxSupplierInvoice[] }>(`${PATHS.supplierInvoices}?${q}`);
     const candidates = (r.SupplierInvoices ?? []).filter(
@@ -141,14 +147,25 @@ export class FortnoxLedger implements LedgerPort {
     return null;
   }
 
+  private modes: Array<{ Code: string; AccountNumber?: string | number }> | null = null;
+
+  /** Betalsättet i Fortnox som bokför på bankkontot. Kontot anges inte på betalningen. */
+  private async modeOfPaymentFor(account: number): Promise<string> {
+    this.modes ??= (await this.http.get<{ ModesOfPayments?: Array<{ Code: string; AccountNumber?: string | number }> }>(PATHS.modesOfPayments)).ModesOfPayments ?? [];
+    const hit = this.modes.filter((m) => Number(m.AccountNumber) === account);
+    if (hit.length === 0) throw new LedgerRejected(`Inget betalsätt i Fortnox bokför på konto ${account}. Lägg upp ett under Inställningar, Bokföring, Betalsätt.`);
+    // Flera betalsätt på samma konto: föredra bankgiro, annars det första.
+    return (hit.find((m) => m.Code.toUpperCase() === 'BG') ?? hit[0]!).Code;
+  }
+
   async createSupplierPayment(p: SupplierPaymentPayload, marker: string): Promise<LedgerRef> {
-    // VERIFIERA: fältnamn, och om betalkontot anges med ModeOfPaymentAccount eller via betalsättet.
+    const mode = await this.modeOfPaymentFor(p.bankAccount);
     const r = await this.http.post<{ SupplierInvoicePayment: FxSupplierPayment }>(PATHS.supplierInvoicePayments, {
       SupplierInvoicePayment: {
         InvoiceNumber: p.invoiceRef,
         Amount: kr(p.amountOre),
         PaymentDate: p.paymentDate,
-        ModeOfPaymentAccount: p.bankAccount,
+        ModeOfPayment: mode,
         [MARKER_FIELDS.supplierPayment]: `ref ${marker}`,
       },
     });
@@ -156,7 +173,7 @@ export class FortnoxLedger implements LedgerPort {
   }
 
   async findSupplierPayment(p: SupplierPaymentPayload): Promise<LedgerRef | null> {
-    // VERIFIERA: filter på fakturanummer. En faktura betalas i regel en gång, så samma
+    // En faktura betalas i regel en gång, så samma
     // belopp och datum på samma faktura räknas som vår betalning oavsett vem som registrerade den.
     const q = new URLSearchParams({ invoicenumber: p.invoiceRef, limit: '500' });
     const r = await this.http.get<{ SupplierInvoicePayments?: FxSupplierPayment[] }>(`${PATHS.supplierInvoicePayments}?${q}`);

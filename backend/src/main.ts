@@ -30,7 +30,7 @@ const db = createPool(env('DATABASE_URL'));
 const store = new LocalDocumentStore(process.env.DOCUMENT_DIR ?? './data/documents');
 const cipher = new TokenCipher(env('TOKEN_ENC_KEY'));
 const oauth = process.env.FORTNOX_CLIENT_ID
-  ? new FortnoxOAuth({ clientId: env('FORTNOX_CLIENT_ID'), clientSecret: env('FORTNOX_CLIENT_SECRET'), redirectUri: env('FORTNOX_REDIRECT_URI') })
+  ? new FortnoxOAuth({ clientId: env('FORTNOX_CLIENT_ID'), clientSecret: env('FORTNOX_CLIENT_SECRET'), redirectUri: env('FORTNOX_REDIRECT_URI'), pkceSecret: env('TOKEN_ENC_KEY'), serviceAccount: process.env.FORTNOX_SERVICE_ACCOUNT === '1' })
   : undefined;
 
 // En Fortnox-koppling per klient, så att varje klients rate limit räknas för sig.

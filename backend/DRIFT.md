@@ -27,6 +27,7 @@ Fyll i `.env`:
 | `TOKEN_ENC_KEY` | `openssl rand -base64 32`. Krypterar Fortnox-token. Byt den inte senare, annars måste Fortnox kopplas om. |
 | `FORTNOX_CLIENT_ID`, `FORTNOX_CLIENT_SECRET` | Från din app i Fortnox utvecklarportal. |
 | `FORTNOX_REDIRECT_URI` | `https://<din-domän>/oauth/fortnox/callback`. Samma adress ska stå i Fortnox-appen. |
+| `FORTNOX_SERVICE_ACCOUNT` | `1` för att koppla som servicekonto (rekommenderas: kopplingen hänger inte på en viss användare). Slå först på servicekonto för appen i utvecklarportalen. Tomt för vanlig användare. |
 | `LEDGER` | Tom. `memory` bara för demo. |
 | `SECURE_COOKIES` | `1` (standard). |
 | `LLM_PROVIDER`, `ANTHROPIC_API_KEY` | Se steg 5. Tomt till att börja med. |
@@ -61,7 +62,14 @@ Logga in och klicka **Koppla Fortnox** på bolagets sida. Ställ sedan in kvitto
 
 ## 4. Verifiera mot Fortnox
 
-Allt i `src/fortnox/endpoints.ts` som är markerat `VERIFIERA` är byggt efter dokumentationen men inte provat mot det riktiga API:t. Prova i ett testbolag hos Fortnox innan ditt riktiga bolag kopplas:
+Kopplingen är kontrollerad mot Fortnox API-dokumentation men inte provad mot ett riktigt bolag. Ställ först in appen i utvecklarportalen:
+
+- Redirect-URI: samma som `FORTNOX_REDIRECT_URI`.
+- Scopes: `bookkeeping`, `supplierinvoice`, `supplier`, `payment`, `inbox`, `connectfile`, `settings`, `companyinformation`.
+- Servicekonto påslaget, om du använder `FORTNOX_SERVICE_ACCOUNT=1`.
+- I bolaget: ett betalsätt (t.ex. BG) som bokför på bankkontot, under Inställningar, Bokföring, Betalsätt.
+
+Prova sedan i ett testbolag hos Fortnox innan ditt riktiga bolag kopplas:
 
 1. Koppla, vänta mer än en timme och bokför något. Token har då gått ut och ska förnyas utan att du kopplar om.
 2. Bokför en faktura och ett kvitto. Kontrollera i Fortnox:

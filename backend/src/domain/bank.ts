@@ -1,0 +1,304 @@
+import { createHash } from 'node:crypto';
+import type { VoucherLine } from './types.js';
+import { ACCOUNTS } from './voucher.js';
+
+/**
+ * Banken: inläsning av kontoutdrag och matchning mot det som redan finns.
+ * Allt här är rena funktioner. Databas och huvudbok ligger i services/bank.ts.
+ */
+
+export interface BankLine {
+  /** Bokföringsdag, YYYY-MM-DD. */
+  date: string;
+  /** Öre. Negativt = pengar ut. */
+  amountOre: number;
+  text: string;
+  /** OCR, meddelande eller referens från banken. */
+  reference?: string;
+  /** Bankens eget id för raden (camt AcctSvcrRef), om det finns. */
+  bankRef?: string;
+}
+
+export interface ParsedStatement {
+  format: 'camt053' | 'csv';
+  lines: BankLine[];
+  /** Rader som inte gick att läsa, med radnummer och orsak. */
+  skipped: Array<{ row: number; reason: string }>;
+}
+
+/* ---------- Inläsning ---------- */
+
+export function parseStatement(bytes: Buffer): ParsedStatement {
+  const text = decode(bytes);
+  if (/<BkToCstmrStmt[\s>]/.test(text)) return parseCamt053(text);
+  return parseCsv(text);
+}
+
+/** UTF-8, annars Windows-1252 (vanligt i svenska bankers CSV). */
+function decode(bytes: Buffer): string {
+  let s = bytes.toString('utf8');
+  if (s.includes('�')) s = new TextDecoder('windows-1252').decode(bytes);
+  return s.replace(/^﻿/, '');
+}
+
+const xmlText = (s: string) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&').trim();
+function tag(xml: string, name: string): string | undefined {
+  const m = xml.match(new RegExp(`<(?:\\w+:)?${name}(?:\\s[^>]*)?>([\\s\\S]*?)</(?:\\w+:)?${name}>`));
+  return m ? xmlText(m[1] ?? '') : undefined;
+}
+function tags(xml: string, name: string): string[] {
+  return [...xml.matchAll(new RegExp(`<(?:\\w+:)?${name}(?:\\s[^>]*)?>([\\s\\S]*?)</(?:\\w+:)?${name}>`, 'g'))].map((m) => m[1] ?? '');
+}
+
+/** ISO 20022 camt.053, som alla stora svenska banker kan exportera. Bara bokförda poster. */
+export function parseCamt053(xml: string): ParsedStatement {
+  const lines: BankLine[] = [];
+  const skipped: ParsedStatement['skipped'] = [];
+  tags(xml, 'Ntry').forEach((e, i) => {
+    const status = tag(tag(e, 'Sts') ?? '', 'Cd') ?? tag(e, 'Sts');
+    if (status && status !== 'BOOK') return skipped.push({ row: i + 1, reason: `Inte bokförd (${status})` });
+    const amt = e.match(/<(?:\w+:)?Amt[^>]*Ccy="([A-Z]{3})"[^>]*>([^<]+)</);
+    if (!amt || !amt[1] || !amt[2]) return skipped.push({ row: i + 1, reason: 'Belopp saknas' });
+    if (amt[1] !== 'SEK') return skipped.push({ row: i + 1, reason: `Valuta ${amt[1]} stöds inte` });
+    const ore = toOre(amt[2]);
+    if (ore === null || ore === 0) return skipped.push({ row: i + 1, reason: 'Ogiltigt belopp' });
+    const sign = tag(e, 'CdtDbtInd') === 'DBIT' ? -1 : 1;
+    const date = tag(tag(e, 'BookgDt') ?? '', 'Dt') ?? tag(tag(e, 'BookgDt') ?? '', 'DtTm')?.slice(0, 10);
+    if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return skipped.push({ row: i + 1, reason: 'Datum saknas' });
+    const party = sign < 0 ? tag(tag(e, 'Cdtr') ?? '', 'Nm') : tag(tag(e, 'Dbtr') ?? '', 'Nm');
+    const info = tag(e, 'AddtlNtryInf') ?? tags(e, 'Ustrd').map(xmlText).join(' ');
+    const ref = tag(tag(e, 'CdtrRefInf') ?? '', 'Ref') ?? tag(e, 'EndToEndId');
+    lines.push({
+      date, amountOre: sign * ore,
+      text: [party, info].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim() || '(ingen text)',
+      reference: ref && ref !== 'NOTPROVIDED' ? ref : undefined,
+      bankRef: tag(e, 'AcctSvcrRef'),
+    });
+  });
+  return { format: 'camt053', lines, skipped };
+}
+
+const DATE_COLS = ['bokföringsdag', 'bokföringsdatum', 'bokförd', 'bokföringsdatum', 'datum', 'transaktionsdag', 'transaktionsdatum', 'reskontradatum'];
+const AMOUNT_COLS = ['belopp', 'belopp sek', 'summa', 'amount'];
+const TEXT_COLS = ['beskrivning', 'text', 'text/mottagare', 'rubrik', 'transaktion', 'namn', 'specifikation', 'meddelande'];
+const REF_COLS = ['referens', 'ocr', 'meddelande', 'verifikationsnummer'];
+
+/**
+ * CSV från internetbanken. Rubrikraden letas upp (bankerna har ibland rader ovanför den).
+ * Klarar semikolon, komma och tabb, decimalkomma och mellanslag som tusentalsavgränsare.
+ */
+export function parseCsv(text: string): ParsedStatement {
+  const raw = text.split(/\r?\n/).filter((l) => l.trim() !== '');
+  const delim = [';', '\t', ','].map((d) => ({ d, n: raw.slice(0, 10).reduce((s, l) => s + splitRow(l, d).length, 0) })).sort((a, b) => b.n - a.n)[0]!.d;
+  const rows = raw.map((l) => splitRow(l, delim).map((c) => c.trim()));
+  const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
+  const find = (h: string[], names: string[]) => {
+    for (const n of names) {
+      const i = h.findIndex((c) => norm(c) === n);
+      if (i >= 0) return i;
+    }
+    return -1;
+  };
+  const headerAt = rows.findIndex((r) => find(r, DATE_COLS) >= 0 && find(r, AMOUNT_COLS) >= 0);
+  if (headerAt < 0) throw new Error('Hittar inte kolumnerna för datum och belopp. Exportera kontoutdraget som CSV eller camt.053 (ISO 20022).');
+  const h = rows[headerAt]!;
+  const di = find(h, DATE_COLS);
+  const ai = find(h, AMOUNT_COLS);
+  const ti = find(h, TEXT_COLS);
+  const ri = find(h.map((c, i) => (i === ti ? '' : c)), REF_COLS);
+  const lines: BankLine[] = [];
+  const skipped: ParsedStatement['skipped'] = [];
+  rows.slice(headerAt + 1).forEach((r, k) => {
+    const row = headerAt + k + 2;
+    const date = toDate(r[di] ?? '');
+    const ore = toOre(r[ai] ?? '');
+    if (!date) return skipped.push({ row, reason: `Ogiltigt datum "${r[di] ?? ''}"` });
+    if (ore === null) return skipped.push({ row, reason: `Ogiltigt belopp "${r[ai] ?? ''}"` });
+    if (ore === 0) return skipped.push({ row, reason: 'Beloppet är noll' });
+    lines.push({ date, amountOre: ore, text: (ti >= 0 ? r[ti] : '') || '(ingen text)', reference: ri >= 0 && r[ri] ? r[ri] : undefined });
+  });
+  return { format: 'csv', lines, skipped };
+}
+
+function splitRow(line: string, d: string): string[] {
+  const out: string[] = [];
+  let cur = '';
+  let q = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (c === '"') {
+      if (q && line[i + 1] === '"') { cur += '"'; i++; } else q = !q;
+    } else if (c === d && !q) { out.push(cur); cur = ''; } else cur += c;
+  }
+  out.push(cur);
+  return out;
+}
+
+/** "-1 234,50", "1234.5", "−249,00 kr" → öre. Null om det inte är ett belopp. */
+export function toOre(s: string): number | null {
+  let t = s.replace(/−/g, '-').replace(/kr|sek/gi, '').replace(/[\s ]/g, '');
+  if (!/^[+-]?[\d.,]+$/.test(t)) return null;
+  const neg = t.startsWith('-');
+  t = t.replace(/^[+-]/, '');
+  const lastSep = Math.max(t.lastIndexOf(','), t.lastIndexOf('.'));
+  let whole = t;
+  let frac = '';
+  if (lastSep >= 0 && t.length - lastSep - 1 <= 2) {
+    whole = t.slice(0, lastSep);
+    frac = t.slice(lastSep + 1);
+  }
+  // Tusentalsavgränsare bara i grupper om tre: "1.234,00" men inte "1,2,3".
+  if (/[.,]/.test(whole) && !/^\d{1,3}([.,]\d{3})+$/.test(whole)) return null;
+  whole = whole.replace(/[.,]/g, '');
+  if (!/^\d+$/.test(whole || '0') || !/^\d{0,2}$/.test(frac)) return null;
+  const v = Number(whole || '0') * 100 + Number(frac.padEnd(2, '0') || '0');
+  return Number.isSafeInteger(v) ? (neg ? -v : v) : null;
+}
+
+function toDate(s: string): string | null {
+  const t = s.trim();
+  let m = t.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  m = t.match(/^(\d{4})(\d{2})(\d{2})$/);
+  if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  m = t.match(/^(\d{1,2})[./](\d{1,2})[./](\d{4})$/);
+  if (m) return `${m[3]}-${m[2]!.padStart(2, '0')}-${m[1]!.padStart(2, '0')}`;
+  return null;
+}
+
+/**
+ * Fingeravtryck så att samma rad inte läses in två gånger när kontoutdrag överlappar.
+ * Bankens eget id används när det finns. Annars datum, belopp och text, plus vilken
+ * likadan rad i ordningen det är (två kaffe à 45 kr samma dag är två rader).
+ */
+export function fingerprints(lines: BankLine[]): string[] {
+  const seen = new Map<string, number>();
+  return lines.map((l) => {
+    if (l.bankRef) return 'ref:' + l.bankRef;
+    const base = `${l.date}|${l.amountOre}|${l.text.toUpperCase().replace(/\s+/g, ' ')}|${l.reference ?? ''}`;
+    const n = (seen.get(base) ?? 0) + 1;
+    seen.set(base, n);
+    return 'h:' + createHash('sha256').update(`${base}|${n}`).digest('hex').slice(0, 32);
+  });
+}
+
+/* ---------- Matchning ---------- */
+
+const STOP = new Set(['AB', 'HB', 'KB', 'AKTIEBOLAG', 'SVERIGE', 'SWEDEN', 'BG', 'PG', 'KORTKOP', 'KORT', 'BETALNING', 'LON', 'OCH', 'THE', 'SE', 'STO', 'STOCKHOLM', 'GOTEBORG', 'MALMO', 'BANKGIRO', 'PLUSGIRO', 'OVERFORING', 'INSATTNING', 'UTTAG']);
+/** Ord i ett namn eller en banktext, utan å, ä, ö och accenter (bankerna tar ofta bort dem). */
+export function nameTokens(s: string): string[] {
+  return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9 ]+/g, ' ').split(/\s+/)
+    .filter((t) => t.length >= 3 && !STOP.has(t) && !/^\d+$/.test(t));
+}
+/** Leverantörens namn syns i bankens text (minst ett ord på fyra bokstäver eller två ord). */
+export function nameMatches(bankText: string, name: string): boolean {
+  const bank = new Set(nameTokens(bankText));
+  const hits = nameTokens(name).filter((t) => bank.has(t) || [...bank].some((b) => b.length >= 5 && (t.startsWith(b) || b.startsWith(t))));
+  return hits.some((t) => t.length >= 4) || hits.length >= 2;
+}
+
+const digits = (s?: string | null) => (s ?? '').replace(/\D/g, '');
+const daysBetween = (a: string, b: string) => Math.round((Date.parse(b) - Date.parse(a)) / 86_400_000);
+
+/** Bokförd leverantörsfaktura som inte är betald. */
+export interface OpenPayable {
+  invoiceId: string;
+  supplierName: string;
+  invoiceNo: string;
+  ocr?: string | null;
+  totalOre: number;
+  invoiceDate: string;
+  dueDate?: string | null;
+}
+
+/** Kvitto som betalades med företagets kort och ännu inte är kopplat till en bankrad. */
+export interface OpenCardReceipt {
+  invoiceId: string;
+  supplierName: string;
+  totalOre: number;
+  date: string;
+}
+
+export interface BankRule {
+  id: string;
+  pattern: string;
+  direction: 'in' | 'out';
+  account: number;
+  vatRate: number;
+  mode: 'suggest' | 'auto' | 'paused';
+  approved: boolean;
+}
+
+export type BankMatch =
+  | { kind: 'supplier_payment'; invoiceId: string; sure: boolean; why: string }
+  | { kind: 'receipt'; invoiceId: string; sure: boolean; why: string }
+  | { kind: 'rule'; ruleId: string; sure: boolean; why: string }
+  | { kind: 'none'; why: string };
+
+/** Antal dagar ett kortköp kan dras efter kvittots datum. */
+export const CARD_DELAY_DAYS = 7;
+
+/**
+ * Hittar vad en bankrad motsvarar. "sure" betyder att den kan hanteras utan människa
+ * (om övriga villkor som beloppsgräns tillåter). Hellre ingen träff än en gissning:
+ * flera möjliga kandidater ger alltid granskning.
+ */
+export function matchBankLine(l: BankLine, c: { payables: OpenPayable[]; receipts: OpenCardReceipt[]; rules: BankRule[] }): BankMatch {
+  if (l.amountOre < 0) {
+    const amount = -l.amountOre;
+    // 1. Betalning av leverantörsfaktura. OCR eller fakturanummer i referensen är säkrast.
+    const sameAmount = c.payables.filter((p) => p.totalOre === amount);
+    const ref = digits(l.reference) || '';
+    const byRef = sameAmount.filter((p) => (p.ocr && ref && digits(p.ocr) === ref) || (ref && digits(p.invoiceNo) === ref));
+    if (byRef.length === 1) return { kind: 'supplier_payment', invoiceId: byRef[0]!.invoiceId, sure: true, why: 'Samma belopp och OCR/fakturanummer' };
+    const byName = sameAmount.filter((p) => nameMatches(l.text, p.supplierName));
+    if (byName.length === 1) return { kind: 'supplier_payment', invoiceId: byName[0]!.invoiceId, sure: true, why: 'Samma belopp och leverantörens namn i banktexten' };
+    // 2. Kortköp med kvitto.
+    const rec = c.receipts.filter((r) => r.totalOre === amount && daysBetween(r.date, l.date) >= 0 && daysBetween(r.date, l.date) <= CARD_DELAY_DAYS);
+    const recByName = rec.filter((r) => nameMatches(l.text, r.supplierName));
+    if (recByName.length === 1) return { kind: 'receipt', invoiceId: recByName[0]!.invoiceId, sure: true, why: 'Kvitto med samma belopp och namn' };
+    // 3. Bankregel (avgifter, skattekonto och liknande utan underlag).
+    const rule = ruleFor(l, c.rules);
+    if (rule) return rule;
+    // Svagare träffar: förslag till granskning, aldrig automatiskt.
+    if (byRef.length + byName.length > 1) return { kind: 'none', why: 'Flera obetalda fakturor passar' };
+    if (sameAmount.length === 1) return { kind: 'supplier_payment', invoiceId: sameAmount[0]!.invoiceId, sure: false, why: 'Samma belopp, men namn och OCR syns inte i banktexten' };
+    if (rec.length === 1) return { kind: 'receipt', invoiceId: rec[0]!.invoiceId, sure: false, why: 'Kvitto med samma belopp, men annat namn' };
+    if (recByName.length > 1 || rec.length > 1) return { kind: 'none', why: 'Flera kvitton passar' };
+    return { kind: 'none', why: 'Inget underlag hittat' };
+  }
+  return ruleFor(l, c.rules) ?? { kind: 'none', why: 'Inbetalning utan regel' };
+}
+
+function ruleFor(l: BankLine, rules: BankRule[]): BankMatch | null {
+  const dir = l.amountOre < 0 ? 'out' : 'in';
+  const text = `${l.text} ${l.reference ?? ''}`.toUpperCase();
+  const hits = rules.filter((r) => r.direction === dir && r.mode !== 'paused' && text.includes(r.pattern.toUpperCase()));
+  if (hits.length === 0) return null;
+  // Två regler med olika konton för samma rad: en människa avgör.
+  if (new Set(hits.map((h) => `${h.account}/${h.vatRate}`)).size > 1) return { kind: 'none', why: `Flera bankregler passar (${hits.map((h) => h.pattern).join(', ')})` };
+  const r = hits.sort((a, b) => b.pattern.length - a.pattern.length)[0]!;
+  return { kind: 'rule', ruleId: r.id, sure: r.mode === 'auto' && r.approved, why: `Bankregel "${r.pattern}"` };
+}
+
+/**
+ * Kontering för en bankrad utan underlag. Pengar ut: kostnad (netto) och ingående moms mot banken.
+ * Pengar in: banken mot kontot, utan moms (moms på inbetalningar kräver en faktura).
+ */
+export function bankLines(amountOre: number, bankAccount: number, account: number, vatRate: number): VoucherLine[] {
+  if (amountOre === 0) throw new Error('Beloppet är noll');
+  if (amountOre > 0) {
+    if (vatRate !== 0) throw new Error('Moms på en inbetalning bokförs via kundfakturan, inte via banken');
+    return [
+      { account: bankAccount, debitOre: amountOre, creditOre: 0 },
+      { account, debitOre: 0, creditOre: amountOre },
+    ];
+  }
+  const total = -amountOre;
+  const vat = vatRate > 0 ? Math.round((total * vatRate) / (100 + vatRate)) : 0;
+  return [
+    { account, debitOre: total - vat, creditOre: 0 },
+    { account: ACCOUNTS.inputVat, debitOre: vat, creditOre: 0 },
+    { account: bankAccount, debitOre: 0, creditOre: total },
+  ].filter((x) => x.debitOre !== 0 || x.creditOre !== 0);
+}

@@ -36,6 +36,11 @@ export const PATHS = {
   // VERIFIERA: att låst period kan läsas här och att svaret har EndDate.
   lockedPeriod: '/settings/lockedperiod',
   financialYears: '/financialyears',
+  // VERIFIERA: betalning av leverantörsfaktura. InvoiceNumber är fakturans GivenNumber,
+  // och betalningen bokförs med en separat PUT-action precis som fakturan.
+  supplierInvoicePayments: '/supplierinvoicepayments',
+  supplierInvoicePayment: (no: string) => `/supplierinvoicepayments/${encodeURIComponent(no)}`,
+  supplierInvoicePaymentBookkeep: (no: string) => `/supplierinvoicepayments/${encodeURIComponent(no)}/bookkeep`,
 } as const;
 
 /**
@@ -45,4 +50,7 @@ export const PATHS = {
 export const MARKER_FIELDS = {
   supplierInvoice: 'Comments',
   voucher: 'Description',
+  // VERIFIERA: att Information finns på betalningen. Sökningen efter en betalning
+  // använder faktura, belopp och datum, så markern är bara ett extra spår.
+  supplierPayment: 'Information',
 } as const;

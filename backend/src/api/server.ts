@@ -11,6 +11,7 @@ import { createSession, login, logout, readCookie, SESSION_COOKIE, SESSION_HOURS
 import { acceptInvite, answerQuestion, askCustomer, INVITE_DAYS, inviteCustomer, listCustomers, readInvite, reinviteCustomer } from '../services/customer.js';
 import { registerWeb } from './web.js';
 import { readSettings, SettingsSchema, updateSettings } from '../services/settings.js';
+import { approveBankRule, bankOverview, decideBankTransaction, importStatement, matchCandidates, pauseBankRule, proposeBankRule } from '../services/bank.js';
 import { approveRuleVersion, bookedWithAccount, createSupplier, proposeRuleVersion, SOLO_MIN_HISTORY } from '../services/rules.js';
 import type { DocumentStore } from '../storage/documents.js';
 import type { ExtractionWorker } from '../extraction/worker.js';
@@ -153,6 +154,7 @@ export function buildApp(deps: AppDeps) {
       `SELECT c.id, c.name, c.orgnr,
               (SELECT count(*) FROM invoices i WHERE i.client_id = c.id AND i.status IN ('awaiting_review','blocked','awaiting_customer'))::int AS open_invoices,
               (SELECT count(*) FROM documents d WHERE d.client_id = c.id AND d.extraction_status IN ('needs_human','failed'))::int AS open_documents,
+              (SELECT count(*) FROM bank_transactions b WHERE b.client_id = c.id AND b.status = 'awaiting_review')::int AS open_bank,
               EXISTS (SELECT 1 FROM ledger_connections l WHERE l.client_id = c.id) AS ledger_connected
        FROM clients c ORDER BY c.name`)).rows);
     const customerOf = u.customerIds.length
@@ -184,8 +186,10 @@ export function buildApp(deps: AppDeps) {
       const questions = (await tx.query(`
         SELECT q.id, q.text, q.asked_by, q.created_at, q.answer, q.answered_at, q.document_id, q.answer_document_id,
                d.filename, i.supplier_name, i.invoice_no, i.total_ore, i.currency, to_char(i.invoice_date,'YYYY-MM-DD') AS invoice_date,
-               ad.filename AS answer_filename
+               ad.filename AS answer_filename,
+               to_char(b.booking_date,'YYYY-MM-DD') AS bank_date, b.amount_ore AS bank_amount_ore, b.text AS bank_text
         FROM questions q
+        LEFT JOIN bank_transactions b ON b.id = q.bank_transaction_id
         LEFT JOIN documents d ON d.id = q.document_id
         LEFT JOIN invoices i ON i.id = q.invoice_id
         LEFT JOIN documents ad ON ad.id = q.answer_document_id
@@ -201,7 +205,10 @@ export function buildApp(deps: AppDeps) {
         SELECT (SELECT count(*) FROM documents WHERE received_at >= date_trunc('month', now()))::int AS documents,
                (SELECT count(*) FROM invoices i JOIN documents d ON d.id = i.document_id
                 WHERE i.status = 'booked' AND d.received_at >= date_trunc('month', now()))::int AS booked`)).rows[0];
-      const num = (x: { total_ore: unknown }) => ({ ...x, total_ore: x.total_ore == null ? null : Number(x.total_ore) });
+      const num = (x: { total_ore: unknown; bank_amount_ore?: unknown }) => ({
+        ...x, total_ore: x.total_ore == null ? null : Number(x.total_ore),
+        ...(x.bank_amount_ore != null ? { bank_amount_ore: Number(x.bank_amount_ore) } : {}),
+      });
       return { client, questions: questions.map(num), documents: documents.map(num), month };
     });
   });
@@ -411,6 +418,75 @@ export function buildApp(deps: AppDeps) {
   });
 
   // Bolagets inställningar för kvitton, automatik och ensamläge.
+  /* ---------- Banken ---------- */
+
+  // Låst period behövs för bankbokningar. Är Fortnox inte kopplat än stoppar Fortnox själv en bokning i låst period.
+  const lockedOrNull = async (clientId: string) => {
+    try {
+      return await deps.ledgerFor(clientId).lockedThrough();
+    } catch {
+      return null;
+    }
+  };
+
+  app.get('/clients/:clientId/bank', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    const { filter } = z.object({ filter: z.enum(['open', 'all']).default('open') }).parse(req.query);
+    return bankOverview(db, a.clientId, filter);
+  });
+
+  app.post('/clients/:clientId/bank/import', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    const b = z.object({ filename: z.string().min(1).max(255), contentBase64: z.string().min(1) }).parse(req.body);
+    const bytes = Buffer.from(b.contentBase64, 'base64');
+    if (bytes.length > 10 * 1024 * 1024) throw new NotAllowedError('Kontoutdraget är större än 10 MB');
+    return reply.code(201).send(await importStatement(db, a.u, a.clientId, { filename: b.filename, bytes }, { lockedThrough: await lockedOrNull(a.clientId) }));
+  });
+
+  app.get('/clients/:clientId/bank/:id/candidates', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    return matchCandidates(db, a.clientId, (req.params as { id: string }).id);
+  });
+
+  app.post('/clients/:clientId/bank/:id/decide', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    const b = z.object({ expectedVersion: z.number().int() }).and(z.discriminatedUnion('action', [
+      z.object({ action: z.literal('book'), account: z.number().int().min(1000).max(8999), vatRate: z.union([z.literal(0), z.literal(6), z.literal(12), z.literal(25)]), note: z.string().max(500).optional() }),
+      z.object({ action: z.literal('match'), invoiceId: z.string().uuid() }),
+      z.object({ action: z.literal('ignore'), note: z.string().trim().min(3, 'Skriv varför raden inte ska bokföras').max(500) }),
+    ])).parse(req.body);
+    const { expectedVersion, ...d } = b;
+    return decideBankTransaction(db, a.u, a.clientId, (req.params as { id: string }).id, expectedVersion, d, { lockedThrough: await lockedOrNull(a.clientId) });
+  });
+
+  app.post('/clients/:clientId/bank-rules', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    const b = z.object({
+      pattern: z.string().min(3).max(60), direction: z.enum(['in', 'out']), account: z.number().int().min(1000).max(8999),
+      vatRate: z.union([z.literal(0), z.literal(6), z.literal(12), z.literal(25)]),
+    }).parse(req.body);
+    return reply.code(201).send(await proposeBankRule(db, a.u, a.clientId, b));
+  });
+
+  app.post('/clients/:clientId/bank-rules/:id/approve', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    await approveBankRule(db, a.u, a.clientId, (req.params as { id: string }).id);
+    return { ok: true };
+  });
+
+  app.post('/clients/:clientId/bank-rules/:id/pause', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    await pauseBankRule(db, a.u, a.clientId, (req.params as { id: string }).id);
+    return { ok: true };
+  });
+
   app.get('/clients/:clientId/settings', async (req, reply) => {
     const a = await forClient(req, reply);
     if (!a) return;

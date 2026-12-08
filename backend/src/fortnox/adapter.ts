@@ -5,6 +5,7 @@ import {
   type LedgerPort,
   type LedgerRef,
   type SupplierInvoicePayload,
+  type SupplierPaymentPayload,
   type SupplierRef,
   type VoucherPayload,
 } from '../ledger/port.js';
@@ -30,6 +31,7 @@ interface FxSupplierInvoice {
   Cancelled?: boolean;
   Comments?: string;
 }
+interface FxSupplierPayment { Number: string | number; InvoiceNumber: string | number; Amount?: number | string; PaymentDate?: string; Booked?: boolean; Information?: string }
 interface FxVoucher { VoucherSeries: string; VoucherNumber: number; Year: number; Description?: string; TransactionDate?: string }
 
 /**
@@ -139,7 +141,40 @@ export class FortnoxLedger implements LedgerPort {
     return null;
   }
 
+  async createSupplierPayment(p: SupplierPaymentPayload, marker: string): Promise<LedgerRef> {
+    // VERIFIERA: fältnamn, och om betalkontot anges med ModeOfPaymentAccount eller via betalsättet.
+    const r = await this.http.post<{ SupplierInvoicePayment: FxSupplierPayment }>(PATHS.supplierInvoicePayments, {
+      SupplierInvoicePayment: {
+        InvoiceNumber: p.invoiceRef,
+        Amount: kr(p.amountOre),
+        PaymentDate: p.paymentDate,
+        ModeOfPaymentAccount: p.bankAccount,
+        [MARKER_FIELDS.supplierPayment]: `ref ${marker}`,
+      },
+    });
+    return { kind: 'supplier_payment', number: String(r.SupplierInvoicePayment.Number), invoiceRef: p.invoiceRef };
+  }
+
+  async findSupplierPayment(p: SupplierPaymentPayload): Promise<LedgerRef | null> {
+    // VERIFIERA: filter på fakturanummer. En faktura betalas i regel en gång, så samma
+    // belopp och datum på samma faktura räknas som vår betalning oavsett vem som registrerade den.
+    const q = new URLSearchParams({ invoicenumber: p.invoiceRef, limit: '500' });
+    const r = await this.http.get<{ SupplierInvoicePayments?: FxSupplierPayment[] }>(`${PATHS.supplierInvoicePayments}?${q}`);
+    const hit = (r.SupplierInvoicePayments ?? []).find(
+      (x) => String(x.InvoiceNumber) === p.invoiceRef && ore(x.Amount ?? 0) === p.amountOre && (x.PaymentDate ?? '') === p.paymentDate,
+    );
+    return hit ? { kind: 'supplier_payment', number: String(hit.Number), invoiceRef: p.invoiceRef } : null;
+  }
+
+  async bookkeepSupplierPayment(ref: LedgerRef): Promise<void> {
+    if (ref.kind !== 'supplier_payment') throw new Error('Fel typ av referens');
+    const cur = await this.http.get<{ SupplierInvoicePayment: FxSupplierPayment }>(PATHS.supplierInvoicePayment(ref.number));
+    if (cur.SupplierInvoicePayment.Booked) return;
+    await this.http.put(PATHS.supplierInvoicePaymentBookkeep(ref.number));
+  }
+
   async attachFile(ref: LedgerRef, file: FileToAttach): Promise<void> {
+    if (ref.kind === 'supplier_payment') return; // Betalningen har inget eget underlag; kontoutdraget räcker.
     const form = new FormData();
     form.append('file', new Blob([new Uint8Array(file.bytes)], { type: file.mime }), file.filename);
     const up = await this.http.upload<{ File: { Id: string } }>(PATHS.inbox, form);

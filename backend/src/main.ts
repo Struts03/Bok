@@ -11,6 +11,7 @@ import { DbTokenProvider } from './fortnox/tokens.js';
 import { MemoryLedger } from './ledger/memory.js';
 import type { LedgerPort } from './ledger/port.js';
 import { OutboxWorker } from './outbox/worker.js';
+import { reconcileBank } from './services/bank.js';
 import { LocalDocumentStore } from './storage/documents.js';
 
 function env(name: string): string {
@@ -65,6 +66,25 @@ const app = buildApp({
 });
 const worker = new OutboxWorker(db, ledgerFor, store);
 
+// Bankmatchning var femte minut: kvitton som kommit in kopplas till sina bankrader,
+// och kunden får en fråga när ett kvitto saknats för länge.
+const BANK_EVERY_MS = 5 * 60_000;
+let lastBank = 0;
+async function bankRound() {
+  if (Date.now() - lastBank < BANK_EVERY_MS) return;
+  lastBank = Date.now();
+  const due = await db.query('SELECT client_id FROM clients_with_open_bank_transactions($1)', [200]);
+  for (const { client_id } of due.rows) {
+    let lockedThrough: string | null = null;
+    try {
+      lockedThrough = await ledgerFor(client_id).lockedThrough();
+    } catch {
+      // Fortnox inte kopplat: Fortnox stoppar ändå en bokning i låst period.
+    }
+    await reconcileBank(db, client_id, 'bankmatchning', { lockedThrough });
+  }
+}
+
 let running = false;
 const timer = setInterval(async () => {
   if (running) return;
@@ -72,6 +92,7 @@ const timer = setInterval(async () => {
   try {
     await extraction.runOnce();
     await worker.runOnce();
+    await bankRound();
   } catch (e) {
     console.error('Bakgrundsjobb:', (e as Error).message);
   } finally {

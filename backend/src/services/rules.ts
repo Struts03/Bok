@@ -53,6 +53,27 @@ export async function bookedWithAccount(tx: Tx, supplierId: string, account: num
 }
 
 /**
+ * Lärande: när samma leverantör har bokförts på samma konto SOLO_MIN_HISTORY gånger (den här
+ * inräknad) och saknar regel, föreslås en. Förslaget gör inget automatiskt. Det måste godkännas
+ * som vanligt, och gränsen sätts till det största belopp som hittills bokförts plus en fjärdedel.
+ */
+export async function suggestRuleFromHistory(tx: Tx, user: User, clientId: string, supplierId: string, account: number, vatRates: number[]) {
+  if (vatRates.length !== 1) return null;
+  if ((await tx.query('SELECT 1 FROM rules WHERE supplier_id = $1', [supplierId])).rowCount) return null;
+  const booked = await bookedWithAccount(tx, supplierId, account);
+  if (booked + 1 < SOLO_MIN_HISTORY) return null;
+  const max = Number((await tx.query("SELECT max(abs(total_ore)) AS m FROM invoices WHERE supplier_id = $1 AND status IN ('booked','approved')", [supplierId])).rows[0]?.m ?? 0);
+  const limitOre = Math.ceil((max * 1.25) / 10_000) * 10_000;
+  const rule = (await tx.query('INSERT INTO rules (client_id, supplier_id) VALUES ($1,$2) RETURNING id', [clientId, supplierId])).rows[0].id;
+  const v = (await tx.query(
+    `INSERT INTO rule_versions (client_id, rule_id, version, account, vat_rate, limit_ore, mode, proposed_by) VALUES ($1,$2,1,$3,$4,$5,'suggest',$6) RETURNING id`,
+    [clientId, rule, account, vatRates[0], limitOre || null, user.id],
+  )).rows[0].id as string;
+  await audit(tx, { clientId, actor: user.name, entity: 'rule_version', entityId: v, action: 'suggested_from_history', data: { supplierId, account, vatRate: vatRates[0], limitOre, booked: booked + 1 } });
+  return v;
+}
+
+/**
  * Godkänner en version och sätter dess läge. Den som föreslog får inte godkänna,
  * utom i ensamläge: då får ägaren göra en regel automatisk om den har en beloppsgräns och
  * leverantören redan har SOLO_MIN_HISTORY bokförda underlag på samma konto.

@@ -5,6 +5,7 @@ import {
   type LedgerPort,
   type LedgerRef,
   type SupplierInvoicePayload,
+  type SupplierPaymentPayload,
   type VoucherPayload,
 } from '../ledger/port.js';
 import type { DocumentStore } from '../storage/documents.js';
@@ -25,6 +26,8 @@ import type { DocumentStore } from '../storage/documents.js';
 export interface IntentPayload {
   supplierInvoice?: SupplierInvoicePayload & { supplierId: string };
   voucher?: VoucherPayload;
+  /** Betalning av en leverantörsfaktura vi själva bokfört. invoiceId är vår faktura. */
+  supplierPayment?: SupplierPaymentPayload & { invoiceId: string };
   documentId?: string;
 }
 
@@ -41,7 +44,7 @@ export interface WorkerOptions {
 const DEFAULTS: WorkerOptions = { leaseMs: 120_000, reconcileGraceMs: 30_000, reconcileBeforeResend: 2, maxSendAttempts: 3, actor: 'utkorg' };
 
 type Row = {
-  id: string; client_id: string; invoice_id: string | null; marker: string; kind: 'supplier_invoice' | 'voucher';
+  id: string; client_id: string; invoice_id: string | null; bank_transaction_id: string | null; marker: string; kind: 'supplier_invoice' | 'voucher' | 'supplier_payment';
   payload: IntentPayload; state: string; send_attempts: number; reconcile_attempts: number; ledger_ref: LedgerRef | null;
   file_attached: boolean; state_changed_at: Date;
 };
@@ -103,6 +106,13 @@ export class OutboxWorker {
         const status = state === 'booked' ? 'booked' : 'awaiting_review';
         await tx.query('UPDATE invoices SET status = $2, version = version + 1 WHERE id = $1', [row.invoice_id, status]);
       }
+      if (row.bank_transaction_id && (state === 'booked' || state === 'failed' || state === 'needs_human')) {
+        // En misslyckad bankbokning går till konsulten med felet som anteckning.
+        await tx.query(
+          `UPDATE bank_transactions SET status = $2, note = CASE WHEN $2 = 'booked' THEN note ELSE $3 END, version = version + 1 WHERE id = $1`,
+          [row.bank_transaction_id, state === 'booked' ? 'booked' : 'awaiting_review', extra.error ?? null],
+        );
+      }
     });
   }
 
@@ -141,6 +151,8 @@ export class OutboxWorker {
         const supplierNo = await this.supplierNo(row, ledger);
         await this.saveSupplierNo(row, p.supplierId, supplierNo);
         ref = await ledger.createSupplierInvoice(p, supplierNo, row.marker);
+      } else if (row.kind === 'supplier_payment') {
+        ref = await ledger.createSupplierPayment(row.payload.supplierPayment!, row.marker);
       } else {
         ref = await ledger.createVoucher(row.payload.voucher!, row.marker);
       }
@@ -173,6 +185,8 @@ export class OutboxWorker {
         const p = row.payload.supplierInvoice!;
         const supplierNo = await this.supplierNo(row, ledger);
         found = await ledger.findSupplierInvoice(p, supplierNo, row.marker);
+      } else if (row.kind === 'supplier_payment') {
+        found = await ledger.findSupplierPayment(row.payload.supplierPayment!, row.marker);
       } else {
         found = await ledger.findVoucher(row.payload.voucher!, row.marker);
       }
@@ -197,6 +211,7 @@ export class OutboxWorker {
     const ref = row.ledger_ref!;
     try {
       if (ref.kind === 'supplier_invoice') await ledger.bookkeepSupplierInvoice(ref);
+      if (ref.kind === 'supplier_payment') await ledger.bookkeepSupplierPayment(ref);
       let attached = row.file_attached;
       if (!attached && row.payload.documentId) {
         const doc = await this.tx(row.client_id, async (tx) =>

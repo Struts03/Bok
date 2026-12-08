@@ -84,7 +84,18 @@ Starta om med `docker compose up -d`. Underlag som redan tolkats kan tolkas om f
 
 Gör två saker innan riktiga underlag skickas. Läs Anthropics villkor för personuppgiftsbiträden. Bestäm också var data får behandlas, eftersom kvitton kan innehålla namn.
 
-## 6. Från skuggläge till automatik
+## 6. Läs in banken
+
+Under **Bank** läser du in kontoutdraget från internetbanken, helst som camt.053 (ISO 20022), annars CSV. Gör det varje vecka, eller oftare. Överlappande perioder går bra, eftersom samma rad aldrig läses in två gånger.
+
+- Betalningar av bokförda fakturor registreras i Fortnox.
+- Kortköp kopplas till sina kvitton.
+- Saknas ett kvitto får du (som kund) en fråga efter fem dagar.
+- När du bokför en avgift eller ränta för hand föreslås en bankregel. När tre rader bokförts likadant kan du godkänna den i ensamläge, och sedan sköts de själva.
+
+Har du redan bankkopplingen i Fortnox påslagen, stäng av dess automatiska avstämning för samma konto eller låt bli att läsa in banken här. Annars kan en betalning registreras på två ställen.
+
+## 7. Från skuggläge till automatik
 
 | Fas | Inställning | Vad du gör |
 |---|---|---|
@@ -100,7 +111,7 @@ Gränsen ändras under **Inställningar** och varje ändring loggas med värdet 
 - negativa kvitton,
 - osäker tolkning.
 
-## 7. Säkerhetskopior och drift
+## 8. Säkerhetskopior och drift
 
 - **Databasen:** `docker compose exec db pg_dump -U postgres bokforing > backup.sql` varje natt, och kopian sparas utanför servern.
 - **Underlagen:** volymen `documents` (`/data/documents`). Säkerhetskopiera den på samma sätt. Originalen ska sparas i sju år enligt bokföringslagen. Lokal disk har inget objektlås, så det här ska bytas mot objektlagring med lås innan andra bolag än ditt eget läggs in.

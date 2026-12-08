@@ -36,6 +36,8 @@ h2{font-size:17px;letter-spacing:-.01em;font-weight:600;margin:0 0 10px}
 .btn:hover{border-color:var(--mut)}
 .btn.pri{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 .btn.danger{color:var(--red)}
+.btn.ghost{background:transparent;border-color:transparent;color:var(--mut)}.btn.ghost:hover{border-color:var(--ln);color:var(--ink)}
+.nw{white-space:nowrap}
 .btn.ai{border:1px solid transparent;background:linear-gradient(var(--sf),var(--sf)) padding-box,var(--ai) border-box}
 .btn[disabled]{opacity:.45;cursor:not-allowed}
 kbd{font:11px/1 Inter,sans-serif;border:1px solid var(--ln);border-bottom-width:2px;border-radius:5px;padding:2px 5px;color:var(--mut);background:var(--sf)}

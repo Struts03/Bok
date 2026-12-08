@@ -33,9 +33,20 @@ export interface VoucherPayload {
   lines: VoucherLine[];
 }
 
+/** Betalning av en bokförd leverantörsfaktura från bankkontot. */
+export interface SupplierPaymentPayload {
+  /** Fakturans nummer i huvudboken (Fortnox GivenNumber). */
+  invoiceRef: string;
+  amountOre: Ore;
+  paymentDate: string;
+  /** Bokföringskontot för banken, t.ex. 1930. */
+  bankAccount: number;
+}
+
 export type LedgerRef =
   | { kind: 'supplier_invoice'; givenNumber: string; supplierNo: string }
-  | { kind: 'voucher'; series: string; number: number; year: number };
+  | { kind: 'voucher'; series: string; number: number; year: number }
+  | { kind: 'supplier_payment'; number: string; invoiceRef: string };
 
 export interface FileToAttach {
   filename: string;
@@ -70,6 +81,12 @@ export interface LedgerPort {
   bookkeepSupplierInvoice(ref: LedgerRef): Promise<void>;
   createVoucher(p: VoucherPayload, marker: string): Promise<LedgerRef>;
   findVoucher(p: VoucherPayload, marker: string): Promise<LedgerRef | null>;
+  /** Registrerar och bokför en betalning. Inte idempotent: får bara anropas en gång per marker. */
+  createSupplierPayment(p: SupplierPaymentPayload, marker: string): Promise<LedgerRef>;
+  /** Letar efter en tidigare registrerad betalning av fakturan med samma belopp och datum. */
+  findSupplierPayment(p: SupplierPaymentPayload, marker: string): Promise<LedgerRef | null>;
+  /** Bokför betalningen. Idempotent. */
+  bookkeepSupplierPayment(ref: LedgerRef): Promise<void>;
   attachFile(ref: LedgerRef, file: FileToAttach): Promise<void>;
   /** Sista låsta datum (inklusive), eller null om inget är låst. */
   lockedThrough(): Promise<string | null>;

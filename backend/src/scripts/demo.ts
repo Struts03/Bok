@@ -11,7 +11,9 @@ import { askCustomer } from '../services/customer.js';
 import { AnthropicExtractor } from '../extraction/llm.js';
 import { ExtractionWorker } from '../extraction/worker.js';
 import { MemoryLedger } from '../ledger/memory.js';
-import { registerDocument } from '../services/invoices.js';
+import { approve, registerDocument } from '../services/invoices.js';
+import { approveBankRule, importStatement, proposeBankRule } from '../services/bank.js';
+import { OutboxWorker } from '../outbox/worker.js';
 import { approveRuleVersion, createSupplier, proposeRuleVersion } from '../services/rules.js';
 import { LocalDocumentStore } from '../storage/documents.js';
 import { invoicePdf as pdfFor, receiptPdf, scannedPdf, type InvoiceSpec } from '../../test/fixtures/pdfs.js';
@@ -78,11 +80,43 @@ const docs: Array<[string, Buffer]> = [
 for (const [filename, bytes] of docs) await registerDocument(db, store, ALFA, { filename, mime: 'application/pdf', channel: 'email', bytes }, 'e-post');
 // Ett kvitto som Anna lagt ut för själv: bokförs som verifikation mot utlägg (2893) när kontot är valt.
 await registerDocument(db, store, ALFA, { filename: 'kvitto_hornets.pdf', mime: 'application/pdf', channel: 'upload', bytes: await receiptPdf(), paidWith: 'own_money' }, ANNA.name);
+// Ett kortköp med kvitto: kopplas till sin bankrad när kontoutdraget läses in.
+await registerDocument(db, store, ALFA, {
+  filename: 'kvitto_kontorsgiganten.jpg.pdf', mime: 'application/pdf', channel: 'photo', paidWith: 'company_card',
+  bytes: await receiptPdf({ seller: 'Kontorsgiganten Sverige AB', sellerOrgnr: '556900-1109', receiptNo: '7731', date: '2026-12-02', rows: [['Whiteboardpennor 12 st', '189,00'], ['Pärmar A4 10 st', '409,00']], total: '598,00', vat: '119,60', net: '478,40' }),
+}, ANNA.name);
 
 const ledger = new MemoryLedger();
 const llm = process.env.LLM_PROVIDER === 'anthropic' ? new AnthropicExtractor({ model: process.env.LLM_MODEL || undefined }) : undefined;
 const worker = new ExtractionWorker(db, store, () => ledger, { llm });
 for (const r of await worker.runOnce(20)) console.log('  ', r.status, 'outcome' in r ? r.outcome ?? '' : 'reason' in r ? r.reason : '');
+
+// Faktura 4711 godkänns och bokförs, så att betalningen i kontoutdraget har något att matcha mot.
+const f4711 = await withClients(db, [ALFA], async (tx) => (await tx.query(
+  "SELECT i.id, i.version, i.status, (SELECT id FROM proposals p WHERE p.invoice_id = i.id ORDER BY created_at DESC LIMIT 1) AS proposal FROM invoices i WHERE invoice_no = '4711'",
+)).rows[0]);
+if (f4711?.status === 'awaiting_review') await approve(db, SARA, ALFA, f4711.proposal, { expectedVersion: f4711.version, account: 6110 });
+await new OutboxWorker(db, () => ledger, store, { reconcileGraceMs: 0 }).runOnce();
+
+// Bankregel för avgifter, godkänd av en kollega.
+const avgift = await proposeBankRule(db, ERIK, ALFA, { pattern: 'AVGIFT', direction: 'out', account: 6570, vatRate: 0 });
+await approveBankRule(db, SARA, ALFA, avgift.id);
+// Kontoutdrag från internetbanken (Swedbanks CSV-format, syntetiskt).
+const statement = [
+  '* Transaktioner Period 2026-11-28 – 2026-12-06',
+  'Radnummer,Clearingnummer,Kontonummer,Produkt,Valuta,Bokföringsdag,Transaktionsdag,Valutadag,Referens,Beskrivning,Belopp,Bokfört saldo',
+  '1,8327,9 123 456-7,Företagskonto,SEK,2026-12-06,2026-12-05,2026-12-06,,EGEN OVERFORING SPARKONTO,"-5 000,00","118 412,60"',
+  '2,8327,9 123 456-7,Företagskonto,SEK,2026-12-05,2026-12-05,2026-12-05,,SWISH 0701234567,"-1 250,00","123 412,60"',
+  '3,8327,9 123 456-7,Företagskonto,SEK,2026-12-04,2026-12-02,2026-12-04,,KONTORSGIGANTEN 112,"-598,00","124 662,60"',
+  '4,8327,9 123 456-7,Företagskonto,SEK,2026-12-03,2026-12-03,2026-12-03,47110012,BG 5555-1238 NORDISK KONTORS,"-10 000,00","125 260,60"',
+  '5,8327,9 123 456-7,Företagskonto,SEK,2026-12-02,2026-12-02,2026-12-02,,KUND & CO AB FAKTURA 1043,"25 000,00","135 260,60"',
+  '6,8327,9 123 456-7,Företagskonto,SEK,2026-12-01,2026-12-01,2026-12-01,,PRIS ENL SPEC AVGIFT,"-125,00","110 260,60"',
+  '7,8327,9 123 456-7,Företagskonto,SEK,2026-11-30,2026-11-30,2026-11-30,,RANTA,"12,40","110 385,60"',
+  '8,8327,9 123 456-7,Företagskonto,SEK,2026-11-28,2026-11-27,2026-11-28,,CLAS OHLSON 204,"-249,00","110 373,20"',
+].join('\n');
+const bank = await importStatement(db, ERIK, ALFA, { filename: 'swedbank_dec.csv', bytes: Buffer.from(statement) });
+console.log('   bank:', bank.added, 'rader,', JSON.stringify(bank.matched));
+await new OutboxWorker(db, () => ledger, store, { reconcileGraceMs: 0 }).runOnce();
 
 // Två frågor till kunden: en om en faktura och en om det oläsliga kvittot.
 const ids = await withClients(db, [ALFA], async (tx) => ({

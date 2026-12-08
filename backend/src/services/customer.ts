@@ -81,7 +81,7 @@ export async function answerQuestion(db: Db, user: Actor, clientId: string, ques
     if (a.documentId && !(await tx.query('SELECT 1 FROM documents WHERE id = $1', [a.documentId])).rowCount) throw new NotAllowedError('Filen finns inte');
     const r = await tx.query(
       `UPDATE questions SET answer = $2, answer_document_id = $3, answered_by = $4, answered_at = now()
-       WHERE id = $1 AND answered_at IS NULL RETURNING invoice_id`,
+       WHERE id = $1 AND answered_at IS NULL RETURNING invoice_id, bank_transaction_id`,
       [questionId, text, a.documentId ?? null, user.id],
     );
     if (!r.rows[0]) throw new ConflictError('Frågan är redan besvarad');
@@ -89,7 +89,16 @@ export async function answerQuestion(db: Db, user: Actor, clientId: string, ques
     if (invoiceId) {
       await tx.query(`UPDATE invoices SET status = 'awaiting_review', version = version + 1 WHERE id = $1 AND status = 'awaiting_customer'`, [invoiceId]);
     }
-    await audit(tx, { clientId, actor: user.name, entity: 'question', entityId: questionId, action: 'answered', data: { invoiceId, text, documentId: a.documentId } });
+    // Saknat kvitto: med en fil väntar bankraden på att kvittot tolkas och matchas,
+    // med bara text (t.ex. "privat köp") går den till konsulten.
+    const bankTxId = r.rows[0].bank_transaction_id as string | null;
+    if (bankTxId) {
+      await tx.query(
+        `UPDATE bank_transactions SET status = $2, note = coalesce($3, note), version = version + 1 WHERE id = $1 AND status = 'awaiting_customer'`,
+        [bankTxId, a.documentId ? 'unmatched' : 'awaiting_review', text],
+      );
+    }
+    await audit(tx, { clientId, actor: user.name, entity: 'question', entityId: questionId, action: 'answered', data: { invoiceId, bankTransactionId: bankTxId, text, documentId: a.documentId } });
     return { ok: true };
   });
 }

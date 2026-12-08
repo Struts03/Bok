@@ -23,7 +23,7 @@ npm start              # API på :3000, tolkning och utkorg var 2:a sekund
 ```
 
 ```bash
-npm test               # 92 tester: inloggning, tolkning, domän, kvitton, ensamläge, kundapp, Fortnox-HTTP, hela flödet och API
+npm test               # 118 tester: inloggning, tolkning, domän, kvitton, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet och API
 ```
 
 Testerna behöver databasen `bokforing_test` och rollerna `app_owner` (ägare) och `app_user` (appen). Se `test/helpers.ts`.
@@ -69,6 +69,26 @@ Ett kvitto bokförs som en verifikation: kostnaden (netto) och ingående moms (2
 Konton, verifikationsserie och standardbetalsätt ställs in per bolag under **Inställningar**. Kvitton på representation (6071/6072) och negativa kvitton går alltid till konsult. Ett foto som bara LLM-steget har läst går till granskning. Ett foto som inte går att läsa alls blir en fråga till kunden.
 
 **Ensamläge** (per bolag, av som standard) är för ett bolag där ägaren sköter bokföringen själv. Ägaren får då godkänna sin egen regel som automatisk, men bara om regeln har en beloppsgräns och tre underlag från leverantören redan bokförts för hand på regelns konto. Annars gäller fyraögonsprincipen som vanligt. Databasen tillåter samma person som förslagsställare och godkännare bara när versionen är markerad som självgodkänd, och det loggas.
+
+## Banken
+
+Kontoutdraget läses in som camt.053 (ISO 20022) eller CSV från internetbanken (Swedbank, SEB, Handelsbanken och Nordea har rubriker som känns igen). Samma rad läses aldrig in två gånger. Varje rad går igenom matchningen:
+
+| Raden är | Det som händer |
+|---|---|
+| Betalning av en bokförd leverantörsfaktura (samma belopp och OCR, fakturanummer eller leverantörens namn) | Betalningen registreras och bokförs i Fortnox via utkorgen (2440 mot banken). |
+| Kortköp med kvitto (samma belopp, namn, högst 7 dagar efter kvittot) | Kopplas till kvittot. Ingen ny bokning, kvittot är redan bokfört mot 1930. |
+| Text som en godkänd bankregel känner igen (t.ex. "AVGIFT" → 6570) | Bokförs som verifikation, inom bolagets beloppsgräns och utanför låst period. |
+| Kortköp utan kvitto | Efter 5 dagar (inställning) får kunden en fråga i kundappen. Kommer kvittot kopplas det och frågan stängs. |
+| Allt annat, eller flera möjliga träffar | Konsulten avgör: bokför (och föreslå en bankregel), koppla till ett underlag, eller "bokförs inte" med förklaring. |
+
+Hellre ingen träff än en gissning: bara samma belopp, eller två fakturor som passar, blir ett förslag och aldrig automatik. Bankregler följer samma fyraögonsprincip som leverantörsregler (i ensamläge: tre handbokförda rader på samma konto). Matchningen körs efter varje import och var femte minut.
+
+Inte byggt än: inbetalningar matchas inte mot kundfakturor i Fortnox (de går till granskning eller bankregel), och kortköp på ett separat kreditkort matchas inte (bara kort som dras från bankkontot).
+
+## Regler som lär sig
+
+När en konsult godkänner samma leverantör på samma konto för tredje gången, och leverantören saknar regel, föreslås en regel med det kontot, momssatsen och en gräns på det största beloppet hittills plus en fjärdedel. Förslaget bokför inget automatiskt förrän det godkänts.
 
 ## Drift
 
@@ -140,6 +160,7 @@ Fortnox API har inte gått att nå från utvecklingsmiljön, och det finns inget
 4. Att `Comments` och `Description` går att skriva och läsa, så att vårt id kan hittas.
 5. Filuppladdning till inkorgen och kopplingen till faktura eller verifikation.
 6. Läsning av låst period.
+7. Betalning av leverantörsfaktura (`/supplierinvoicepayments`): fältnamn, hur bankkontot anges och sökning per faktura.
 
 Adaptern är testad mot en simulerad Fortnox (`test/fortnox-http.test.ts` och `FakeLedger` i `test/helpers.ts`), inte mot den riktiga.
 

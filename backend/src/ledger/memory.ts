@@ -2,11 +2,12 @@
  * DEMO: en huvudbok i minnet, för att köra hela produkten lokalt utan Fortnox.
  * Används bara när LEDGER=memory. Allt försvinner när servern startas om.
  */
-import type { FileToAttach, LedgerPort, LedgerRef, SupplierInvoicePayload, SupplierRef, VoucherPayload } from './port.js';
+import type { FileToAttach, LedgerPort, LedgerRef, SupplierInvoicePayload, SupplierPaymentPayload, SupplierRef, VoucherPayload } from './port.js';
 
 export class MemoryLedger implements LedgerPort {
   readonly invoices: Array<{ givenNumber: string; supplierNo: string; invoiceNo: string; totalOre: number; comments: string; booked: boolean; files: string[] }> = [];
   readonly vouchers: Array<{ series: string; number: number; description: string }> = [];
+  readonly payments: Array<{ number: string; invoiceRef: string; amountOre: number; date: string; info: string; booked: boolean }> = [];
   private suppliers: Array<{ no: string; orgnr: string }> = [];
 
   async ensureSupplier(s: SupplierRef) {
@@ -37,6 +38,18 @@ export class MemoryLedger implements LedgerPort {
   async findVoucher(p: VoucherPayload, marker: string) {
     const v = this.vouchers.find((x) => x.series === p.series && x.description.includes(marker));
     return v ? { kind: 'voucher' as const, series: v.series, number: v.number, year: new Date().getFullYear() } : null;
+  }
+  async createSupplierPayment(p: SupplierPaymentPayload, marker: string): Promise<LedgerRef> {
+    const number = String(this.payments.length + 1);
+    this.payments.push({ number, invoiceRef: p.invoiceRef, amountOre: p.amountOre, date: p.paymentDate, info: `ref ${marker}`, booked: false });
+    return { kind: 'supplier_payment', number, invoiceRef: p.invoiceRef };
+  }
+  async findSupplierPayment(p: SupplierPaymentPayload) {
+    const hit = this.payments.find((x) => x.invoiceRef === p.invoiceRef && x.amountOre === p.amountOre && x.date === p.paymentDate);
+    return hit ? { kind: 'supplier_payment' as const, number: hit.number, invoiceRef: hit.invoiceRef } : null;
+  }
+  async bookkeepSupplierPayment(ref: LedgerRef) {
+    if (ref.kind === 'supplier_payment') this.payments.find((x) => x.number === ref.number)!.booked = true;
   }
   async attachFile(ref: LedgerRef, file: FileToAttach) {
     if (ref.kind === 'supplier_invoice') this.invoices.find((x) => x.givenNumber === ref.givenNumber)?.files.push(file.filename);

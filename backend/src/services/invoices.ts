@@ -7,6 +7,7 @@ import type { LedgerPort } from '../ledger/port.js';
 import type { IntentPayload } from '../outbox/worker.js';
 import type { DocumentStore } from '../storage/documents.js';
 import { ensureQuestion, questionForChecks } from './customer.js';
+import { suggestRuleFromHistory } from './rules.js';
 
 export class ConflictError extends Error {
   constructor(message: string) {
@@ -289,7 +290,11 @@ export async function approve(db: Db, user: { id: string; name: string }, client
       ? await createReceiptIntent(tx, clientId, inv, client.receipt_series, lines, proposalId, user.id)
       : await createSupplierInvoiceIntent(tx, clientId, inv, supplier, lines, proposalId, user.id);
     await audit(tx, { clientId, actor: user.name, entity: 'invoice', entityId: inv.id, action: 'approved', data: { proposalId, intentId } });
-    return { intentId };
+    // Tredje gången samma konto väljs för leverantören: föreslå en regel.
+    const suggestedRule = supplier && cost
+      ? await suggestRuleFromHistory(tx, user, clientId, supplier.id, cost, (inv.vat_rates as string[]).map(Number))
+      : null;
+    return { intentId, suggestedRule };
   });
 }
 

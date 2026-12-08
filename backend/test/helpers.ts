@@ -12,6 +12,7 @@ import {
   type LedgerPort,
   type LedgerRef,
   type SupplierInvoicePayload,
+  type SupplierPaymentPayload,
   type SupplierRef,
   type VoucherPayload,
 } from '../src/ledger/port.js';
@@ -84,6 +85,9 @@ export class FakeLedger implements LedgerPort {
   failNextCreate: Failure | null = null;
   locked: string | null = null;
   createCalls = 0;
+  payments: Array<{ number: string; invoiceRef: string; amountOre: number; date: string; bankAccount: number; booked: boolean }> = [];
+  failNextPayment: Failure | null = null;
+  paymentCalls = 0;
   /** Gör create långsam, för att testa samtidiga workers. */
   createDelayMs = 0;
 
@@ -131,6 +135,28 @@ export class FakeLedger implements LedgerPort {
   async findVoucher(p: VoucherPayload, marker: string) {
     const v = this.vouchers.find((x) => x.series === p.series && x.description.includes(marker));
     return v ? { kind: 'voucher' as const, series: v.series, number: v.number, year: 2026 } : null;
+  }
+
+  async createSupplierPayment(p: SupplierPaymentPayload): Promise<LedgerRef> {
+    this.paymentCalls++;
+    const f = this.failNextPayment;
+    this.failNextPayment = null;
+    if (f === 'reject') throw new LedgerRejected('Fakturan är redan betald');
+    if (f === 'timeout_before_create') throw new LedgerUncertain('Timeout');
+    const number = String(this.payments.length + 1);
+    this.payments.push({ number, invoiceRef: p.invoiceRef, amountOre: p.amountOre, date: p.paymentDate, bankAccount: p.bankAccount, booked: false });
+    if (f === 'timeout_after_create') throw new LedgerUncertain('Timeout efter att betalningen registrerats');
+    return { kind: 'supplier_payment', number, invoiceRef: p.invoiceRef };
+  }
+
+  async findSupplierPayment(p: SupplierPaymentPayload) {
+    const hit = this.payments.find((x) => x.invoiceRef === p.invoiceRef && x.amountOre === p.amountOre && x.date === p.paymentDate);
+    return hit ? { kind: 'supplier_payment' as const, number: hit.number, invoiceRef: hit.invoiceRef } : null;
+  }
+
+  async bookkeepSupplierPayment(ref: LedgerRef) {
+    if (ref.kind !== 'supplier_payment') throw new Error('fel typ');
+    this.payments.find((x) => x.number === ref.number)!.booked = true;
   }
 
   async attachFile(ref: LedgerRef, file: FileToAttach) {

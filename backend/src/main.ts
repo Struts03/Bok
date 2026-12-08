@@ -1,5 +1,6 @@
 import { buildApp } from './api/server.js';
 import { AnthropicExtractor } from './extraction/llm.js';
+import { TesseractOcr } from './extraction/ocr.js';
 import { ExtractionWorker } from './extraction/worker.js';
 import { createPool } from './db/pool.js';
 import { migrate } from './db/migrate.js';
@@ -56,7 +57,10 @@ function ledgerFor(clientId: string): LedgerPort {
 const llm = process.env.LLM_PROVIDER === 'anthropic'
   ? new AnthropicExtractor({ model: process.env.LLM_MODEL || undefined, effort: (process.env.LLM_EFFORT as 'low' | 'medium' | 'high' | undefined) || undefined })
   : undefined;
-const extraction = new ExtractionWorker(db, store, ledgerFor, { llm });
+// OCR för foton och inskannade PDF:er, om Tesseract finns (det gör det i Docker-avbilden). OCR=off stänger av.
+const ocr = process.env.OCR !== 'off' && (await TesseractOcr.available()) ? new TesseractOcr() : undefined;
+if (process.env.OCR !== 'off' && !ocr) console.warn('Tesseract med svenska saknas: foton läses bara av LLM-steget och går alltid till granskning.');
+const extraction = new ExtractionWorker(db, store, ledgerFor, { llm, ocr });
 
 const devAuth = process.env.DEV_AUTH === '1';
 if (devAuth) console.warn('DEV_AUTH=1: rubriken x-user-id godtas. Aldrig i drift.');

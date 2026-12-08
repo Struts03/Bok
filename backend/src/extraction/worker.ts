@@ -7,10 +7,12 @@ import type { LedgerPort } from '../ledger/port.js';
 import { propose, registerInvoice } from '../services/invoices.js';
 import type { DocumentStore } from '../storage/documents.js';
 import type { LlmExtractor } from './llm.js';
+import type { Ocr } from './ocr.js';
 import { extractDocument, type ExtractionReport } from './pipeline.js';
 
 export interface ExtractionOptions {
   llm?: LlmExtractor;
+  ocr?: Ocr;
   /** Hur länge ett dokument är låst för en worker. */
   leaseMs: number;
   /** Väntan före nytt försök efter ett tillfälligt fel, gånger antal försök. */
@@ -67,7 +69,7 @@ export class ExtractionWorker {
     try {
       const bytes = await this.store.get(doc.storage_key);
       report = await extractDocument({ mime: doc.mime, bytes }, {
-        llm: this.o.llm, clientName: doc.clientName, clientOrgnr: doc.clientOrgnr, requireTwoMethods: this.o.requireTwoMethods,
+        llm: this.o.llm, ocr: this.o.ocr, clientName: doc.clientName, clientOrgnr: doc.clientOrgnr, requireTwoMethods: this.o.requireTwoMethods,
       });
     } catch (e) {
       return this.fail(documentId, clientId, doc.extraction_attempts, e as Error);

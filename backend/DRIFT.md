@@ -73,7 +73,9 @@ Allt i `src/fortnox/endpoints.ts` som är markerat `VERIFIERA` är byggt efter d
 
 ## 5. Slå på LLM-tolkningen
 
-Utan LLM läses bara PDF:er med textlager, och de får en enda tolkningsmetod: allt går till granskning. Med LLM jämförs två metoder, och ett underlag där båda är eniga kan bli automatiskt. Foton av kvitton läses bara av LLM. De går därför alltid till granskning, men du slipper skriva in fälten själv.
+Utan LLM får varje underlag en enda tolkningsmetod: textlagret för PDF:er, OCR (Tesseract, ingår i Docker-avbilden) för foton och inskannade PDF:er. Allt går då till granskning, men fälten är ifyllda. Med LLM jämförs två metoder, och ett underlag där båda är eniga kan bli automatiskt. Det gäller även fotade kvitton, så länge fotot är skarpt nog för att OCR och LLM ska läsa samma belopp. Foton i HEIC (iPhone) läses bara av LLM och går till granskning; ställ gärna in kameran på "Mest kompatibel" (JPEG).
+
+Kör du utan Docker behöver servern `tesseract-ocr`, `tesseract-ocr-swe`, `poppler-utils` och `imagemagick`. Saknas de skrivs en varning ut vid start. `OCR=off` stänger av OCR.
 
 ```
 LLM_PROVIDER=anthropic

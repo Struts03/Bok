@@ -2,6 +2,10 @@
 FROM node:22-slim
 ENV NODE_ENV=production
 WORKDIR /app
+# OCR för foton och inskannade PDF:er: Tesseract med svenska, pdftoppm och ImageMagick (rätar upp foton).
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-swe tesseract-ocr-eng poppler-utils imagemagick \
+  && rm -rf /var/lib/apt/lists/*
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY tsconfig.json ./

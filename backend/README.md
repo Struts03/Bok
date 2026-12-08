@@ -23,7 +23,7 @@ npm start              # API på :3000, tolkning och utkorg var 2:a sekund
 ```
 
 ```bash
-npm test               # 118 tester: inloggning, tolkning, domän, kvitton, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet och API
+npm test               # 133 tester: inloggning, tolkning, OCR, domän, kvitton, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet och API
 ```
 
 Testerna behöver databasen `bokforing_test` och rollerna `app_owner` (ägare) och `app_user` (appen). Se `test/helpers.ts`.
@@ -113,21 +113,24 @@ E-post och lösenord (scrypt). Sessionen är en slumpad token i en HttpOnly-kaka
 | Utkorg | `src/outbox/worker.ts` | `planned → sending → created → booked`, med `unknown` vid timeout. Söker i Fortnox efter vårt id innan något skickas igen. |
 | API | `src/api/server.ts` | Kö, spårvy, uppladdning, beslut, godkännande, leverantörer, regler, Fortnox-koppling. |
 
-## Tolkning av PDF:er
+## Tolkning av PDF:er och foton
 
 Ett underlag som laddas upp tolkas av en worker, eller direkt med `POST /clients/:id/documents?extract=now`.
 
 1. **Textlager** (`textlayer.ts`): pdfjs läser texten med position på sidan.
 2. **Regler** (`rules.ts`, metod `textlager`): svenska etiketter som Fakturanummer, Fakturadatum, Förfallodatum, Summa exkl. moms, Moms 25 %, Att betala, Bankgiro, OCR, Org.nr och Momsreg.nr. Värdet läses bredvid eller under etiketten. Org.nr och bankgiro kontrolleras med kontrollsiffran. Dokumenttypen avgörs av rubriken, så att "Vid påminnelse…" i villkoren inte gör fakturan till en påminnelse.
-3. **LLM** (`llm.ts`, metod `llm`): modellen får PDF:en och textlagret och svarar enligt ett schema. Varje värde ska komma med ett ordagrant citat. Citatet söks i textlagret: hittas det får fältet plats i dokumentet, annars ingen källa.
-4. **Avstämning** (`reconcile.ts`): ett fält per metod sparas med värde, sida, ruta, citat och säkerhet. Beslutstabellen kräver sedan att båda metoderna är överens och att fältet har källa.
+3. **OCR** (`ocr.ts`, metod `ocr`): för foton och inskannade PDF:er. Fotot vänds och rätas upp (ImageMagick), Tesseract läser det med svenska, och orden blir ett textlager med positioner. Samma regler som i steg 2 körs på det. Ord som Tesseract är osäker på (under 85 %) sänker fältets säkerhet. Kräver `tesseract-ocr`, `tesseract-ocr-swe` och `poppler-utils` (finns i Docker-avbilden). `OCR=off` stänger av.
+4. **LLM** (`llm.ts`, metod `llm`): modellen får filen, och för en PDF med text även textlagret, och svarar enligt ett schema. Varje värde ska komma med ett ordagrant citat. Citatet söks i textlagret, eller för foton i OCR-lagret: hittas det får fältet plats i dokumentet, annars ingen källa. LLM:en får aldrig OCR-texten, så att metoderna förblir oberoende.
+5. **Avstämning** (`reconcile.ts`): ett fält per metod sparas med värde, sida, ruta, citat och säkerhet. Beslutstabellen kräver sedan att båda metoderna är överens och att fältet har källa.
 
 | Läge | Resultat |
 |---|---|
 | Båda metoderna överens, källa i dokumentet | Kan gå automatiskt om regeln och övriga kontroller tillåter |
 | Bara en metod hittade fältet (t.ex. utan LLM) | Säkerhet högst 0,85, så fakturan går till granskning |
 | Metoderna oense | Granskning, båda värdena syns i spårvyn |
-| Inskannad PDF utan textlager | Utan LLM: till en människa. Med LLM: faktura utan källor, till granskning |
+| Foto eller inskannad PDF, OCR och LLM överens | Kan gå automatiskt, precis som en PDF med textlager |
+| Foto eller inskannad PDF, bara OCR eller bara LLM | Granskning. Ett foto som inte går att läsa blir en fråga till kunden |
+| Foto i HEIC (iPhone) | OCR kan inte läsa formatet, bara LLM: granskning |
 | Kreditfaktura | Negativa belopp, går till granskning (bokförs inte automatiskt ännu) |
 | Påminnelse, kvitto, kundfaktura, kontoutdrag, avtal | Till en människa med orsak (`GET /queue` → `documents`) |
 | Metoderna oense om dokumenttyp | Till en människa |
@@ -137,7 +140,9 @@ Ett underlag som laddas upp tolkas av en worker, eller direkt med `POST /clients
 
 LLM-steget slås på med `LLM_PROVIDER=anthropic` och använder Claude Opus 5.5 med reservmodell om modellen avböjer. Det är inte testat mot det riktiga API:t (ingen nyckel i utvecklingsmiljön); testerna använder en simulerad modell. Innan riktiga underlag skickas behövs personuppgiftsbiträdesavtal och ett beslut om var data får behandlas.
 
-Inte gjort än: OCR för inskannade PDF:er och foton (utan LLM), fakturor på flera sidor med radspecifikation, utländska format, kvitton och koppling av påminnelser till sin faktura. Reglerna är bara prövade på syntetiska fakturor. Nästa steg är att köra dem på ett hundratal riktiga, avidentifierade fakturor och mäta träffsäkerheten per fält.
+OCR tar ungefär en sekund per kvitto. Den är prövad på syntetiska kvitton, även ett snett, suddigt och brusigt foto, men inte på riktiga mobilfoton. Rutan som markerar var ett fält stod i ett foto gäller den upprätade bilden och kan hamna några punkter fel om fotot var snett.
+
+Inte gjort än: fakturor på flera sidor med radspecifikation, utländska format, kvitton och koppling av påminnelser till sin faktura. Reglerna är bara prövade på syntetiska fakturor. Nästa steg är att köra dem på ett hundratal riktiga, avidentifierade fakturor och mäta träffsäkerheten per fält.
 
 ## Hur dubbelbokning undviks
 

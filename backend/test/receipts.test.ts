@@ -4,12 +4,14 @@ import { buildApp } from '../src/api/server.js';
 import type { Db } from '../src/db/pool.js';
 import { decide } from '../src/domain/decision.js';
 import { receiptLines } from '../src/domain/voucher.js';
+import type { LlmExtractor, LlmInvoice } from '../src/extraction/llm.js';
+import { TesseractOcr } from '../src/extraction/ocr.js';
 import { ExtractionWorker } from '../src/extraction/worker.js';
 import { OutboxWorker } from '../src/outbox/worker.js';
 import { registerDocument } from '../src/services/invoices.js';
 import { approveRuleVersion, createSupplier, proposeRuleVersion } from '../src/services/rules.js';
 import type { LocalDocumentStore } from '../src/storage/documents.js';
-import { receiptPdf } from './fixtures/pdfs.js';
+import { receiptPdf, receiptPng } from './fixtures/pdfs.js';
 import { ERIK, facts4711, FakeLedger, IDS, resetDb, SARA, tempStore } from './helpers.js';
 
 let db: Db;
@@ -121,6 +123,44 @@ describe('kvitton', () => {
     expect(r.outcome).toBe('consultant');
     expect(r.reasons).toEqual(['EXTRACTION_UNCERTAIN']);
   });
+});
+
+/** En LLM som läst samma kvitto som receiptPdf ritar. */
+class ReceiptLlm implements LlmExtractor {
+  readonly name = 'llm';
+  async extract(): Promise<LlmInvoice> {
+    const f = (value: string) => ({ value, quote: value, page: 1 });
+    return {
+      docType: 'receipt', supplierName: f(SELLER.name), supplierOrgnr: f(SELLER.orgnr), buyerOrgnr: null, invoiceNo: f('88213'), creditForInvoiceNo: null,
+      invoiceDate: f('2026-12-04'), dueDate: null, currency: 'SEK', net: f('279,20'), vat: f('69,80'), total: f('349,00'), vatRates: [25], bankgiro: null, ocr: null, notes: null,
+    };
+  }
+}
+
+describe.skipIf(!(await TesseractOcr.available()))('fotade kvitton med OCR', () => {
+  async function photo(ex: ExtractionWorker) {
+    const bytes = await receiptPng({ receiptNo: '88213' });
+    const { documentId } = await registerDocument(db, store, IDS.alfa, { filename: 'IMG_0412.png', mime: 'image/png', channel: 'photo', bytes, paidWith: 'company_card' }, 'test');
+    return ex.process(documentId, IDS.alfa);
+  }
+
+  it('OCR och LLM eniga: fotot bokförs automatiskt', async () => {
+    await autoRule();
+    const r = await photo(new ExtractionWorker(db, store, () => ledger, { ocr: new TesseractOcr(), llm: new ReceiptLlm() }));
+    expect(r).toMatchObject({ status: 'invoice', outcome: 'auto', reasons: [] });
+    if (r.status !== 'invoice') return;
+    const i = await intent(r.invoiceId);
+    expect(i.payload.voucher.lines.map((l: { account: number }) => l.account)).toEqual([5410, 2641, 1930]);
+    expect(i.payload.voucher.transactionDate).toBe('2026-12-04');
+    await outbox();
+    expect(ledger.vouchers).toHaveLength(1);
+  }, 30_000);
+
+  it('bara OCR: granskning, inte automatik', async () => {
+    await autoRule();
+    const r = await photo(new ExtractionWorker(db, store, () => ledger, { ocr: new TesseractOcr() }));
+    expect(r).toMatchObject({ status: 'invoice', outcome: 'consultant', reasons: ['EXTRACTION_UNCERTAIN'] });
+  }, 30_000);
 });
 
 describe('beslut för kvitton och foton', () => {

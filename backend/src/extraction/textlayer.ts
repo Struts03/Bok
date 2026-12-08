@@ -1,6 +1,6 @@
 /**
- * Läser PDF:ens textlager med position. Ingen OCR: en inskannad PDF utan textlager ger tom text
- * och tolkas då bara av LLM-steget, vilket aldrig räcker för automatisk bokföring.
+ * Läser PDF:ens textlager med position. En inskannad PDF utan textlager ger tom text och läses
+ * då med OCR (ocr.ts) och LLM-steget i stället.
  */
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -90,7 +90,7 @@ function mergeRuns(items: Segment[]): Segment[] {
   return out;
 }
 
-function toLines(segments: Segment[]): TextLine[] {
+export function toLines(segments: Segment[]): TextLine[] {
   const lines: TextLine[] = [];
   for (const s of segments) {
     const l = lines.find((x) => x.page === s.page && Math.abs(x.bbox[3] - s.bbox[3]) < SAME_LINE);

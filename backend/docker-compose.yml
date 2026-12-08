@@ -37,6 +37,7 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       SECURE_COOKIES: ${SECURE_COOKIES:-1}
       LEDGER: ${LEDGER:-}
+      OCR: ${OCR:-}
     volumes:
       - documents:/data/documents
 

@@ -229,8 +229,10 @@ async function viewQueue() {
 }
 
 /* ---------- PDF med markeringar ---------- */
-async function renderPdf(el, url, boxes) {
+/** Visar originalet med rutor där fälten stod. Foton visas som bild, i OCR-lagrets punkter. */
+async function renderPdf(el, url, boxes, doc = {}) {
   el.innerHTML = '<span class="spin"></span>';
+  if (doc.mime?.startsWith('image/')) return renderImage(el, url, boxes, doc.page_sizes?.[0]);
   try {
     const pdf = await pdfjs.getDocument({ url, withCredentials: true }).promise;
     el.innerHTML = '';
@@ -249,19 +251,44 @@ async function renderPdf(el, url, boxes) {
       c.setAttribute('aria-label', `Sida ${p}`);
       wrap.append(c);
       await page.render({ canvas: c, canvasContext: c.getContext('2d'), viewport: vp }).promise;
-      for (const b of boxes.filter((x) => x.page === p && x.bbox)) {
-        const d = document.createElement('div');
-        d.className = 'box';
-        d.dataset.f = b.name;
-        const [x0, y0, x1, y1] = b.bbox;
-        Object.assign(d.style, { left: `${x0 * scale - 3}px`, top: `${y0 * scale - 3}px`, width: `${(x1 - x0) * scale + 6}px`, height: `${(y1 - y0) * scale + 6}px` });
-        wrap.append(d);
-      }
+      addBoxes(wrap, boxes.filter((x) => x.page === p && x.bbox), scale);
       el.append(wrap);
     }
   } catch (e) {
     el.innerHTML = val(h`<p class="mut small">Kunde inte visa filen: ${e.message}</p>`);
   }
+}
+function addBoxes(wrap, boxes, scale) {
+  for (const b of boxes) {
+    const d = document.createElement('div');
+    d.className = 'box';
+    d.dataset.f = b.name;
+    const [x0, y0, x1, y1] = b.bbox;
+    Object.assign(d.style, { left: `${x0 * scale - 3}px`, top: `${y0 * scale - 3}px`, width: `${(x1 - x0) * scale + 6}px`, height: `${(y1 - y0) * scale + 6}px` });
+    wrap.append(d);
+  }
+}
+async function renderImage(el, url, boxes, size) {
+  const img = new Image();
+  img.alt = 'Fotat underlag';
+  img.src = url;
+  try {
+    await img.decode();
+  } catch {
+    // T.ex. HEIC, som de flesta webbläsare inte kan visa.
+    el.innerHTML = val(h`<p class="mut small">Bilden kan inte visas i webbläsaren. <a href="${url}" target="_blank" rel="noopener">Öppna originalet</a></p>`);
+    return;
+  }
+  el.innerHTML = '';
+  const width = Math.min(el.clientWidth - 28, 760);
+  const wrap = document.createElement('div');
+  wrap.className = 'pg';
+  wrap.style.width = `${width}px`;
+  img.style.width = `${width}px`;
+  img.style.display = 'block';
+  wrap.append(img);
+  if (size?.width) addBoxes(wrap, boxes.filter((b) => (b.page ?? 1) === 1 && b.bbox), width / size.width);
+  el.append(wrap);
 }
 function linkHighlights(scope) {
   if (!scope) return; // vyn kan ha bytts innan PDF:en ritats klart
@@ -352,7 +379,7 @@ async function viewInvoice(clientId, id) {
           <p class="small mut" style="margin:0">Original: ${t.document.filename}</p></div>
       </div></div></div>`, `#/k/${clientId}/underlag`);
 
-  renderPdf($('#pdf'), `/clients/${clientId}/documents/${t.document.id}/file`, t.fields.filter((f) => f.bbox).map((f) => ({ name: f.name, page: f.page, bbox: f.bbox })))
+  renderPdf($('#pdf'), `/clients/${clientId}/documents/${t.document.id}/file`, t.fields.filter((f) => f.bbox).map((f) => ({ name: f.name, page: f.page, bbox: f.bbox })), t.document)
     .then(() => linkHighlights($('#flds')));
   linkHighlights($('#flds'));
 
@@ -480,7 +507,7 @@ async function viewDocument(clientId, id) {
         ${questionsCard(d.questions, clientId)}
         ${sources.length ? h`<div class="card"><h2>Det som gick att läsa</h2><div id="flds">${fieldRows(sources.map((s) => ({ ...s, source_text: s.sourceText })), 'SEK')}</div></div>` : ''}
       </div></div></div>`, `#/k/${clientId}/underlag`);
-  renderPdf($('#pdf'), `/clients/${clientId}/documents/${id}/file`, sources.filter((s) => s.bbox)).then(() => $('#flds') && linkHighlights($('#flds')));
+  renderPdf($('#pdf'), `/clients/${clientId}/documents/${id}/file`, sources.filter((s) => s.bbox), d).then(() => $('#flds') && linkHighlights($('#flds')));
   $('[data-act=back]').onclick = () => (history.length > 1 ? history.back() : go('#/'));
   const askBtn = $('[data-act=ask-customer]');
   if (askBtn) askBtn.onclick = async () => {

@@ -335,7 +335,7 @@ export function buildApp(deps: AppDeps) {
       const inv = (await tx.query("SELECT *, to_char(invoice_date,'YYYY-MM-DD') AS invoice_date, to_char(due_date,'YYYY-MM-DD') AS due_date FROM invoices WHERE id = $1", [id])).rows[0];
       if (!inv) return reply.code(404).send({ error: 'Fakturan finns inte' });
       // En transaktion kan bara köra en fråga åt gången, så frågorna körs i följd.
-      const doc = await tx.query('SELECT id, filename, mime, sha256, channel, received_at FROM documents WHERE id = $1', [inv.document_id]);
+      const doc = await tx.query('SELECT id, filename, mime, sha256, channel, received_at, page_sizes FROM documents WHERE id = $1', [inv.document_id]);
       const fields = await tx.query('SELECT name, value, page, bbox, source_text, method, confidence FROM extracted_fields WHERE invoice_id = $1 ORDER BY id', [id]);
       const proposals = await tx.query('SELECT p.*, v.version AS rule_version, v.mode AS rule_mode FROM proposals p LEFT JOIN rule_versions v ON v.id = p.rule_version_id WHERE p.invoice_id = $1 ORDER BY p.created_at', [id]);
       const intents = await tx.query('SELECT id, marker, state, ledger_ref, last_error, approved_by, send_attempts, created_at, state_changed_at FROM booking_intents WHERE invoice_id = $1 ORDER BY created_at', [id]);

@@ -141,3 +141,20 @@ export async function receiptPdf(o: ReceiptSpec = {}): Promise<Buffer> {
   t('Tack för ditt köp!', 50, 30);
   return Buffer.from(await doc.save());
 }
+
+/** Kvittot som bild (PNG, 200 dpi), som ett foto skulle se ut utan brus. Kräver pdftoppm. */
+export async function receiptPng(o: ReceiptSpec = {}): Promise<Buffer> {
+  const { execFile } = await import('node:child_process');
+  const { mkdtemp, readFile, rm, writeFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { promisify } = await import('node:util');
+  const dir = await mkdtemp(join(tmpdir(), 'kvitto-'));
+  try {
+    await writeFile(join(dir, 'k.pdf'), await receiptPdf(o));
+    await promisify(execFile)('pdftoppm', ['-r', '200', '-png', '-singlefile', join(dir, 'k.pdf'), join(dir, 'k')]);
+    return await readFile(join(dir, 'k.png'));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}

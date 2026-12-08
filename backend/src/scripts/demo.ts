@@ -9,6 +9,7 @@ import { migrate } from '../db/migrate.js';
 import { createPool, withClients } from '../db/pool.js';
 import { askCustomer } from '../services/customer.js';
 import { AnthropicExtractor } from '../extraction/llm.js';
+import { TesseractOcr } from '../extraction/ocr.js';
 import { ExtractionWorker } from '../extraction/worker.js';
 import { MemoryLedger } from '../ledger/memory.js';
 import { approve, registerDocument } from '../services/invoices.js';
@@ -16,7 +17,7 @@ import { approveBankRule, importStatement, proposeBankRule } from '../services/b
 import { OutboxWorker } from '../outbox/worker.js';
 import { approveRuleVersion, createSupplier, proposeRuleVersion } from '../services/rules.js';
 import { LocalDocumentStore } from '../storage/documents.js';
-import { invoicePdf as pdfFor, receiptPdf, scannedPdf, type InvoiceSpec } from '../../test/fixtures/pdfs.js';
+import { invoicePdf as pdfFor, receiptPdf, receiptPng, scannedPdf, type InvoiceSpec } from '../../test/fixtures/pdfs.js';
 
 const invoicePdf = (o: InvoiceSpec = {}) => pdfFor({ buyerOrgnr: '559100-1002', ...o });
 
@@ -85,10 +86,20 @@ await registerDocument(db, store, ALFA, {
   filename: 'kvitto_kontorsgiganten.jpg.pdf', mime: 'application/pdf', channel: 'photo', paidWith: 'company_card',
   bytes: await receiptPdf({ seller: 'Kontorsgiganten Sverige AB', sellerOrgnr: '556900-1109', receiptNo: '7731', date: '2026-12-02', rows: [['Whiteboardpennor 12 st', '189,00'], ['Pärmar A4 10 st', '409,00']], total: '598,00', vat: '119,60', net: '478,40' }),
 }, ANNA.name);
+// Ett fotat kvitto (bild, inte PDF): läses med OCR om Tesseract finns.
+try {
+  await registerDocument(db, store, ALFA, {
+    filename: 'IMG_2214.png', mime: 'image/png', channel: 'photo', paidWith: 'own_money',
+    bytes: await receiptPng({ seller: 'Norrby Bygg & Trä AB', sellerOrgnr: '556812-3458', receiptNo: '30418', date: '2026-12-05', rows: [['Reglar 45x95, 6 st', '354,00'], ['Träskruv 5x80', '125,00']], total: '479,00', vat: '95,80', net: '383,20' }),
+  }, ANNA.name);
+} catch {
+  console.log('   (pdftoppm saknas, inget fotat kvitto i demon)');
+}
 
 const ledger = new MemoryLedger();
 const llm = process.env.LLM_PROVIDER === 'anthropic' ? new AnthropicExtractor({ model: process.env.LLM_MODEL || undefined }) : undefined;
-const worker = new ExtractionWorker(db, store, () => ledger, { llm });
+const ocr = (await TesseractOcr.available()) ? new TesseractOcr() : undefined;
+const worker = new ExtractionWorker(db, store, () => ledger, { llm, ocr });
 for (const r of await worker.runOnce(20)) console.log('  ', r.status, 'outcome' in r ? r.outcome ?? '' : 'reason' in r ? r.reason : '');
 
 // Faktura 4711 godkänns och bokförs, så att betalningen i kontoutdraget har något att matcha mot.

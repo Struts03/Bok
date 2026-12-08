@@ -23,7 +23,7 @@ npm start              # API på :3000, tolkning och utkorg var 2:a sekund
 ```
 
 ```bash
-npm test               # 133 tester: inloggning, tolkning, OCR, domän, kvitton, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet och API
+npm test               # 147 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet och API
 ```
 
 Testerna behöver databasen `bokforing_test` och rollerna `app_owner` (ägare) och `app_user` (appen). Se `test/helpers.ts`.
@@ -85,6 +85,20 @@ Kontoutdraget läses in som camt.053 (ISO 20022) eller CSV från internetbanken 
 Hellre ingen träff än en gissning: bara samma belopp, eller två fakturor som passar, blir ett förslag och aldrig automatik. Bankregler följer samma fyraögonsprincip som leverantörsregler (i ensamläge: tre handbokförda rader på samma konto). Matchningen körs efter varje import och var femte minut.
 
 Inte byggt än: inbetalningar matchas inte mot kundfakturor i Fortnox (de går till granskning eller bankregel), och kortköp på ett separat kreditkort matchas inte (bara kort som dras från bankkontot).
+
+## Underlag in
+
+- **Dra och släpp:** filer som släpps var som helst i fönstret läggs in hos bolaget som är öppet. Det gäller både arbetsytan och kundappen. På sidan Att göra fungerar det bara om du har ett enda bolag; annars ombeds du öppna bolaget först.
+- **Fota eller välj fil** i kundappen på mobilen.
+- **E-post:** varje bolag har en egen adress, t.ex. `klientalfaab-4bebc686@kvitton.dindoman.se`, som syns under Underlag, Inställningar och i kundappen. Leverantörer kan skicka fakturor dit och kunden kan vidarebefordra kvitton.
+  - PDF- och bildbilagor blir underlag med kanalen `email`, även bilagor i ett vidarebefordrat mejl som skickats som bilaga (.eml).
+  - Logotyper och signaturbilder hoppas över.
+  - Ett mejl utan bilaga där texten ser ut som ett kvitto (belopp och ett ord som totalt, summa eller moms) sparas som PDF och tolkas. HTML-tabeller blir kolumner, så "Totalt" och beloppet hamnar på samma rad.
+  - Själva mejlet sparas som original, och varje mejl loggas med vad det blev (Inställningar → Underlag via e-post).
+  - Samma mejl två gånger tas emot en gång. Samma bilaga i två mejl blir ett underlag.
+  - Adressen kan bytas om den spridits till fel personer.
+
+Mejlen tas emot av `POST /inbound/email` som rått mejl (`message/rfc822`) med `Authorization: Bearer <INBOUND_EMAIL_SECRET>` och mottagaren i `x-bok-to`. `deploy/email-worker.js` är en färdig Cloudflare Email Worker som gör det; se DRIFT.md. Adressens slumpade del gör den svår att gissa, men den som har adressen kan skicka underlag, precis som till en vanlig fakturabrevlåda.
 
 ## Regler som lär sig
 

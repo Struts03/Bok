@@ -1,6 +1,6 @@
 # Bok
 
-Automatisk bokföring för momsregistrerade aktiebolag, byggd för en redovisningsbyrå. Kunden laddar upp underlag, systemet tolkar, beslutar och bokför i **Fortnox**. Det som inte är säkert går till granskning hos en konsult eller som fråga till kunden.
+Automatisk bokföring för momsregistrerade aktiebolag, byggd för en redovisningsbyrå. Underlag kommer in via uppladdning, dra och släpp, mobilkameran eller e-post. Systemet tolkar, beslutar och bokför i **Fortnox**. Det som inte är säkert går till granskning hos en konsult eller som fråga till kunden.
 
 | Mapp | Innehåll |
 |---|---|
@@ -29,7 +29,7 @@ Se `backend/DRIFT.md`: Docker Compose, uppläggning av eget bolag, Fortnox-verif
 
 ## Status
 
-- 133 tester, alla med syntetisk data. Arbetsytan och kundappen är dessutom provkörda i webbläsare på dator och mobil.
+- 147 tester, alla med syntetisk data. Arbetsytan och kundappen är dessutom provkörda i webbläsare på dator och mobil.
 - Fortnox-kopplingen är inte verifierad mot det riktiga API:t. Allt som behöver kontrolleras är markerat `VERIFIERA` i `backend/src/fortnox/endpoints.ts`.
 - LLM-steget i tolkningen är inte testat mot det riktiga API:t.
 - Tolkningen är bara prövad på syntetiska fakturor.

@@ -62,11 +62,17 @@ const ocr = process.env.OCR !== 'off' && (await TesseractOcr.available()) ? new 
 if (process.env.OCR !== 'off' && !ocr) console.warn('Tesseract med svenska saknas: foton läses bara av LLM-steget och går alltid till granskning.');
 const extraction = new ExtractionWorker(db, store, ledgerFor, { llm, ocr });
 
+// Underlag via e-post: båda måste vara satta. Se DRIFT.md.
+const inbound = process.env.INBOUND_EMAIL_DOMAIN && process.env.INBOUND_EMAIL_SECRET
+  ? { domain: process.env.INBOUND_EMAIL_DOMAIN, secret: process.env.INBOUND_EMAIL_SECRET }
+  : undefined;
+if (inbound && inbound.secret.length < 24) throw new Error('INBOUND_EMAIL_SECRET måste vara minst 24 tecken');
+
 const devAuth = process.env.DEV_AUTH === '1';
 if (devAuth) console.warn('DEV_AUTH=1: rubriken x-user-id godtas. Aldrig i drift.');
 const app = buildApp({
   db, store, ledgerFor, oauth, cipher, stateSecret: env('TOKEN_ENC_KEY'), extraction,
-  devAuth, secureCookies: process.env.SECURE_COOKIES !== '0',
+  devAuth, inbound, secureCookies: process.env.SECURE_COOKIES !== '0',
 });
 const worker = new OutboxWorker(db, ledgerFor, store);
 

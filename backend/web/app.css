@@ -211,3 +211,17 @@ a.krow:hover .kt{text-decoration:underline}
 .kup .seg{width:100%}
 .chkrow{display:flex;gap:10px;align-items:flex-start;font-size:14px}
 .chkrow input{margin-top:4px;width:16px;height:16px;flex:none}
+
+/* Dra och släpp var som helst */
+.dropov{position:fixed;inset:0;z-index:60;display:none;align-items:center;justify-content:center;background:rgba(250,249,247,.88);pointer-events:none}
+.dropov.on{display:flex}
+.dropov>div{display:flex;flex-direction:column;gap:6px;align-items:center;padding:40px 56px;border:1.5px dashed #141414;border-radius:16px;background:#fff;text-align:center}
+.dropov b{font-size:20px;letter-spacing:-.02em;font-weight:600}
+.dropov span{color:#6F6A63;font-size:14px}
+@media (prefers-reduced-motion:no-preference){.dropov.on>div{animation:dropin .18s ease-out}}
+@keyframes dropin{from{opacity:0;transform:scale(.98)}to{opacity:1;transform:none}}
+/* E-postadress för underlag */
+.mailrow{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.addr{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;background:#F3F1ED;border:1px solid #ECEAE6;border-radius:6px;padding:3px 8px;color:#141414;word-break:break-all}
+.btn.sm{padding:4px 10px;font-size:12px}
+table.mails td{vertical-align:top}

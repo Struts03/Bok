@@ -447,12 +447,13 @@ function actionsFor(reasons, inv, clientId) {
 async function viewDocuments(clientId) {
   const c = client(clientId);
   if (!c) throw new Error('Klienten finns inte eller du saknar behörighet');
-  const d = await api('GET', `/clients/${clientId}/documents`);
+  const [d, mail] = await Promise.all([api('GET', `/clients/${clientId}/documents`), api('GET', `/clients/${clientId}/inbox`)]);
   shell(h`<div class="fadein">
     <div class="top"><div><h1>${c.name}</h1><div class="sub">Org.nr ${c.orgnr} · ${c.ledger_connected ? 'Kopplad till Fortnox' : 'Inte kopplad till Fortnox'}</div></div>
       <div class="tools">${!c.ledger_connected ? h`<a class="btn" href="/oauth/fortnox/start?clientId=${clientId}">Koppla Fortnox</a>` : ''}<a class="btn" href="#/k/${clientId}/leverantorer">Leverantörer och regler</a><a class="btn" href="#/k/${clientId}/kunder">Kundens användare</a></div></div>
-    <label class="drop" id="drop"><span class="big">+</span><b>Släpp fakturor här</b><span class="small mut">PDF eller bild. Allt tolkas direkt, och det som är säkert bokförs.</span>
+    <label class="drop" id="drop"><span class="big">+</span><b>Släpp fakturor och kvitton var som helst i fönstret</b><span class="small mut">Eller klicka för att välja. PDF eller bild. Allt tolkas direkt, och det som är säkert bokförs.</span>
       <input type="file" id="file" multiple accept="application/pdf,image/*" hidden></label>
+    ${mail.address ? h`<p class="small mut mailrow">Eller mejla och vidarebefordra till ${addr(mail.address)}</p>` : ''}
     <div class="sect"><h2>Underlag</h2><span class="small mut">${d.items.length} senaste</span></div>
     ${d.items.length ? h`<div class="card scroll" style="padding:4px 8px"><table class="stack"><thead><tr><th>Fil</th><th>Typ</th><th>Faktura</th><th class="num">Belopp</th><th>Läge</th></tr></thead>
       <tbody>${d.items.map((x) => h`<tr class="row" data-href="${x.invoice_id ? `#/k/${clientId}/f/${x.invoice_id}` : `#/k/${clientId}/u/${x.id}`}">
@@ -462,10 +463,6 @@ async function viewDocuments(clientId) {
         <td data-l="Läge">${x.invoice_status ? chip(STATUS[x.invoice_status] || [x.invoice_status, 'mut']) : chip(EXTRACTION[x.extraction_status] || [x.extraction_status, 'mut'])}</td></tr>`)}</tbody></table></div>`
       : h`<div class="card empty">Inga underlag än.</div>`}</div>`, `#/k/${clientId}/underlag`);
   document.querySelectorAll('tr[data-href]').forEach((tr) => (tr.onclick = () => go(tr.dataset.href)));
-  const drop = $('#drop');
-  drop.ondragover = (e) => { e.preventDefault(); drop.classList.add('over'); };
-  drop.ondragleave = () => drop.classList.remove('over');
-  drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove('over'); upload(clientId, [...e.dataTransfer.files]); };
   $('#file').onchange = (e) => upload(clientId, [...e.target.files]);
   S.view = null;
 }
@@ -477,7 +474,7 @@ async function upload(clientId, files) {
     toast(`Tolkar ${f.name}…`);
     try {
       const b64 = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = no; r.readAsDataURL(f); });
-      const r = await api('POST', `/clients/${clientId}/documents?extract=now`, { filename: f.name, mime: f.type || 'application/pdf', channel: 'upload', contentBase64: b64 });
+      const r = await api('POST', `/clients/${clientId}/documents?extract=now`, { filename: f.name, mime: mimeOf(f), channel: 'upload', contentBase64: b64 });
       const x = r.extraction;
       if (r.duplicate) toast(`${f.name} finns redan.`);
       else if (!x) toast(`${f.name} är mottagen och tolkas strax.`);
@@ -743,7 +740,7 @@ async function viewBank(clientId, filter = S.bankFilter || 'open') {
 async function viewSettings(clientId) {
   const c = client(clientId);
   if (!c) throw new Error('Klienten finns inte eller du saknar behörighet');
-  const st = await api('GET', `/clients/${clientId}/settings`);
+  const [st, mail] = await Promise.all([api('GET', `/clients/${clientId}/settings`), api('GET', `/clients/${clientId}/inbox`)]);
   const num = (name, label, v, hint) => h`<label class="f">${label}<input class="in" name="${name}" value="${v}" inputmode="numeric" required>${hint ? h`<span class="small mut">${hint}</span>` : ''}</label>`;
   shell(h`<div class="fadein">
     <div class="top"><div><h1>Inställningar</h1><div class="sub">${c.name} · Varje ändring sparas i loggen med värdet före och efter</div></div></div>
@@ -770,7 +767,22 @@ async function viewSettings(clientId) {
           <span><b style="font-weight:500">Ensamläge</b><br><span class="small mut">För ett bolag där ägaren sköter bokföringen själv. Du får godkänna din egen regel som automatisk när den har en beloppsgräns och tre underlag från leverantören har bokförts för hand på samma konto. Annars krävs en kollega.</span></span></label>
       </div>
       <div class="acts"><button class="btn pri">Spara</button><span class="small mut" id="sm" role="status"></span></div>
-    </form></div>`, `#/k/${clientId}/installningar`);
+    </form>
+    <div class="card stack3" style="max-width:640px;margin-top:16px"><h2 style="margin:0">Underlag via e-post</h2>
+      ${mail.address ? h`<p class="small mut" style="margin:0">Leverantörer och kunden kan skicka eller vidarebefordra fakturor och kvitton hit. Bilagor blir underlag, och ett digitalt kvitto i själva mejlet sparas som PDF.</p>
+        <div class="mailrow">${addr(mail.address)}<button class="btn ghost" type="button" data-act="newaddr">Byt adress</button></div>
+        ${mail.emails.length ? h`<table class="stack mails"><thead><tr><th>Mottaget</th><th>Från</th><th>Ämne</th><th>Blev</th></tr></thead><tbody>${mail.emails.map((e) => h`<tr>
+          <td data-l="Mottaget" class="nw">${when(e.received_at)}</td><td data-l="Från">${e.from_addr}</td><td data-l="Ämne">${e.subject || '(inget ämne)'}</td>
+          <td data-l="Blev">${e.documents ? chip([e.documents === 1 ? '1 underlag' : `${e.documents} underlag`, 'ok']) : chip(['Inget underlag', 'mut'])}${e.note ? h`<div class="small mut">${e.note}</div>` : ''}</td></tr>`)}</tbody></table>`
+          : h`<p class="small mut" style="margin:0">Inga mejl mottagna än.</p>`}`
+        : h`<p class="small mut" style="margin:0">E-post är inte påslagen på servern. Sätt <code>INBOUND_EMAIL_DOMAIN</code> och <code>INBOUND_EMAIL_SECRET</code>, se DRIFT.md.</p>`}
+    </div></div>`, `#/k/${clientId}/installningar`);
+  const na = $('[data-act=newaddr]');
+  if (na) na.onclick = async () => {
+    const ok = await ask({ title: 'Byt adress', text: `Den gamla adressen slutar fungera direkt. Mejl som skickas dit studsar. Byt bara om adressen spridits till fel personer, och ge den nya till leverantörer och ${c.name}.`, ok: 'Byt adress', danger: true });
+    if (!ok) return;
+    try { await api('POST', `/clients/${clientId}/inbox/new-address`); toast('Adressen är bytt.'); route(); } catch (err) { fail(err); }
+  };
   $('#sf').onsubmit = async (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
@@ -941,9 +953,10 @@ async function viewCustomer(clientId) {
         <input type="file" id="cam" accept="image/*" capture="environment" hidden><input type="file" id="file" multiple accept="application/pdf,image/*" hidden></div>`
       : h`<label class="drop kdrop" id="drop">
         <span class="big" aria-hidden="true">+</span><b style="font-size:17px">Lägg in kvitto eller faktura</b>
-        <span class="small mut">Dra hit filer eller klicka för att välja. Vi läser av det och bokför det som är tydligt.</span>
+        <span class="small mut">Dra in filer var som helst, eller klicka för att välja. Vi läser av det och bokför det som är tydligt.</span>
         <input type="file" id="file" multiple accept="application/pdf,image/*" hidden></label>
         <div class="acts" style="justify-content:center"><span class="small mut">Kvitton betalades med</span>${pay}</div>`}
+    ${k.client.inbound_address ? h`<p class="small mut mailrow" style="margin:-4px 0 0">Kvitton och fakturor på mejl? Vidarebefordra dem till ${addr(k.client.inbound_address)}</p>` : ''}
     <div id="ups" class="stack3" aria-live="polite"></div>
 
     <section>
@@ -973,12 +986,6 @@ async function viewCustomer(clientId) {
 
   const paidWith = () => document.querySelector('input[name=paid]:checked')?.value || paid;
   document.querySelectorAll('input[name=paid]').forEach((r) => (r.onchange = () => localStorage.setItem(payKey, r.value)));
-  const drop = $('#drop');
-  if (drop) {
-    drop.ondragover = (e) => { e.preventDefault(); drop.classList.add('over'); };
-    drop.ondragleave = () => drop.classList.remove('over');
-    drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove('over'); customerUpload(clientId, [...e.dataTransfer.files], 'upload', paidWith()); };
-  }
   $('#file').onchange = (e) => customerUpload(clientId, [...e.target.files], 'upload', paidWith());
   if ($('#cam')) $('#cam').onchange = (e) => customerUpload(clientId, [...e.target.files], 'photo', paidWith());
 
@@ -1009,7 +1016,7 @@ async function viewCustomer(clientId) {
 const readB64 = (f) => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = no; r.readAsDataURL(f); });
 async function sendFile(clientId, f, channel, paidWith) {
   if (f.size > SIZE_LIMIT) throw new Error(`${f.name} är större än 20 MB`);
-  return api('POST', `/kund/${clientId}/documents`, { filename: f.name, mime: f.type || 'application/pdf', channel, contentBase64: await readB64(f), ...(paidWith ? { paidWith } : {}) });
+  return api('POST', `/kund/${clientId}/documents`, { filename: f.name, mime: mimeOf(f), channel, contentBase64: await readB64(f), ...(paidWith ? { paidWith } : {}) });
 }
 
 async function customerUpload(clientId, files, channel, paidWith) {
@@ -1030,6 +1037,66 @@ async function customerUpload(clientId, files, channel, paidWith) {
   }
   setTimeout(() => location.hash.startsWith('#/kund') && route(), 900);
 }
+
+/* ---------- Adresser, kopiering och filtyper ---------- */
+const addr = (a) => h`<span class="addr">${a}</span><button class="btn ghost sm" type="button" data-copy="${a}">Kopiera</button>`;
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest?.('[data-copy]');
+  if (!b) return;
+  try { await navigator.clipboard.writeText(b.dataset.copy); } catch { /* utan https: markera texten för hand */ }
+  b.textContent = 'Kopierad';
+  setTimeout(() => (b.textContent = 'Kopiera'), 1600);
+});
+const EXT_MIME = { pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', heic: 'image/heic', heif: 'image/heif', webp: 'image/webp' };
+/** Vissa webbläsare anger ingen filtyp för t.ex. HEIC. Då avgör filändelsen. */
+const mimeOf = (f) => f.type || EXT_MIME[f.name.split('.').pop()?.toLowerCase()] || 'application/octet-stream';
+const readable = (f) => /^(application\/pdf|image\/)/.test(mimeOf(f));
+
+/* ---------- Dra och släpp var som helst i fönstret ---------- */
+/** Vart en släppt fil ska: bolaget på sidan, eller det enda bolaget. */
+function dropTarget() {
+  const hash = location.hash || '#/';
+  let r;
+  if ((r = hash.match(/^#\/kund(?:\/([\w-]+))?/))) {
+    const c = S.customerOf.find((x) => x.id === (r[1] || S.customerOf[0]?.id));
+    return c && { name: c.name, run: (fs) => customerUpload(c.id, fs, 'upload', document.querySelector('input[name=paid]:checked')?.value) };
+  }
+  const c = (r = hash.match(/^#\/k\/([\w-]+)/)) ? client(r[1]) : S.clients.length === 1 ? S.clients[0] : null;
+  return c && { name: c.name, run: (fs) => upload(c.id, fs) };
+}
+const overlay = document.createElement('div');
+overlay.className = 'dropov';
+overlay.setAttribute('aria-hidden', 'true');
+let dragDepth = 0;
+const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+const hideOverlay = () => { dragDepth = 0; overlay.classList.remove('on'); };
+window.addEventListener('dragenter', (e) => {
+  if (!hasFiles(e) || !S.me) return;
+  if (dragDepth++ === 0) {
+    const t = dropTarget();
+    overlay.innerHTML = val(t ? h`<div><b>Släpp för att lägga in</b><span>Till ${t.name}. Allt tolkas direkt.</span></div>`
+      : h`<div><b>Välj bolag först</b><span>Öppna bolaget till vänster och släpp filerna där.</span></div>`);
+    if (!overlay.isConnected) document.body.append(overlay);
+    overlay.classList.add('on');
+  }
+});
+window.addEventListener('dragover', (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = S.me && dropTarget() ? 'copy' : 'none';
+});
+window.addEventListener('dragleave', () => { if (--dragDepth <= 0) hideOverlay(); });
+window.addEventListener('drop', (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  hideOverlay();
+  const t = S.me && dropTarget();
+  if (!t) return toast('Öppna ett bolag först och släpp filerna där.');
+  const files = [...e.dataTransfer.files];
+  const ok = files.filter(readable);
+  if (ok.length < files.length) toast(`${files.length - ok.length} fil${files.length - ok.length === 1 ? '' : 'er'} hoppades över: bara PDF och bilder kan läsas in.`);
+  if (ok.length) t.run(ok);
+});
 
 /* ---------- Tangentbord ---------- */
 document.addEventListener('keydown', (e) => {

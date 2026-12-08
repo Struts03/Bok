@@ -11,6 +11,7 @@ import { createSession, login, logout, readCookie, SESSION_COOKIE, SESSION_HOURS
 import { acceptInvite, answerQuestion, askCustomer, INVITE_DAYS, inviteCustomer, listCustomers, readInvite, reinviteCustomer } from '../services/customer.js';
 import { registerWeb } from './web.js';
 import { readSettings, SettingsSchema, updateSettings } from '../services/settings.js';
+import { inbox, inboundAddress, newInboundAddress, receiveEmail } from '../services/email.js';
 import { approveBankRule, bankOverview, decideBankTransaction, importStatement, matchCandidates, pauseBankRule, proposeBankRule } from '../services/bank.js';
 import { approveRuleVersion, bookedWithAccount, createSupplier, proposeRuleVersion, SOLO_MIN_HISTORY } from '../services/rules.js';
 import type { DocumentStore } from '../storage/documents.js';
@@ -29,6 +30,8 @@ export interface AppDeps {
   devAuth?: boolean;
   /** Sätt Secure på sessionskakan (kräver https). */
   secureCookies?: boolean;
+  /** Underlag via e-post: domänen för bolagens adresser och hemligheten som mottagningstjänsten skickar. */
+  inbound?: { domain: string; secret: string };
 }
 
 /** clientIds: klienter som konsult. customerIds: egna bolag som kund. Mängderna hålls isär. */
@@ -130,6 +133,21 @@ export function buildApp(deps: AppDeps) {
   }
 
   app.get('/health', async () => ({ ok: true }));
+
+  // Underlag via e-post: rått mejl (message/rfc822) från mottagningstjänsten, t.ex. deploy/email-worker.js.
+  // Ingen inloggning. Tjänsten visar hemligheten, och mottagaren avgör bolaget.
+  app.addContentTypeParser('message/rfc822', { parseAs: 'buffer', bodyLimit: 40 * 1024 * 1024 }, (_req, body, done) => done(null, body));
+  app.post('/inbound/email', { bodyLimit: 40 * 1024 * 1024 }, async (req, reply) => {
+    if (!deps.inbound) return reply.code(404).send({ error: 'E-post är inte påslagen' });
+    const given = Buffer.from(String(req.headers.authorization ?? '').replace(/^Bearer /, ''));
+    const want = Buffer.from(deps.inbound.secret);
+    if (given.length !== want.length || !timingSafeEqual(given, want)) return reply.code(401).send({ error: 'Fel hemlighet' });
+    if (!Buffer.isBuffer(req.body) || !req.body.length) return reply.code(415).send({ error: 'Skicka mejlet som message/rfc822' });
+    const to = String(req.headers['x-bok-to'] ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+    const r = await receiveEmail(db, deps.store, req.body, { to, domain: deps.inbound.domain });
+    if (r.status === 'unknown_recipient') return reply.code(404).send({ error: 'Okänd adress' });
+    return r;
+  });
   registerWeb(app);
 
   app.post('/auth/login', async (req, reply) => {
@@ -182,7 +200,8 @@ export function buildApp(deps: AppDeps) {
     const a = await forCustomer(req, reply);
     if (!a) return;
     return withClients(db, [a.clientId], async (tx) => {
-      const client = (await tx.query('SELECT c.id, c.name, c.orgnr, c.receipt_paid_with_default, f.name AS firm_name FROM clients c JOIN firms f ON f.id = c.firm_id WHERE c.id = $1', [a.clientId])).rows[0];
+      const { inbound_token: token, ...client } = (await tx.query('SELECT c.id, c.name, c.orgnr, c.receipt_paid_with_default, c.inbound_token, f.name AS firm_name FROM clients c JOIN firms f ON f.id = c.firm_id WHERE c.id = $1', [a.clientId])).rows[0];
+      client.inbound_address = inboundAddress(token, deps.inbound?.domain);
       const questions = (await tx.query(`
         SELECT q.id, q.text, q.asked_by, q.created_at, q.answer, q.answered_at, q.document_id, q.answer_document_id,
                d.filename, i.supplier_name, i.invoice_no, i.total_ore, i.currency, to_char(i.invoice_date,'YYYY-MM-DD') AS invoice_date,
@@ -485,6 +504,17 @@ export function buildApp(deps: AppDeps) {
     if (!a) return;
     await pauseBankRule(db, a.u, a.clientId, (req.params as { id: string }).id);
     return { ok: true };
+  });
+
+  app.get('/clients/:clientId/inbox', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    return inbox(db, a.clientId, deps.inbound?.domain);
+  });
+  app.post('/clients/:clientId/inbox/new-address', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    return newInboundAddress(db, a.u, a.clientId, deps.inbound?.domain);
   });
 
   app.get('/clients/:clientId/settings', async (req, reply) => {

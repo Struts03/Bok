@@ -38,6 +38,8 @@ services:
       SECURE_COOKIES: ${SECURE_COOKIES:-1}
       LEDGER: ${LEDGER:-}
       OCR: ${OCR:-}
+      INBOUND_EMAIL_DOMAIN: ${INBOUND_EMAIL_DOMAIN:-}
+      INBOUND_EMAIL_SECRET: ${INBOUND_EMAIL_SECRET:-}
     volumes:
       - documents:/data/documents
 

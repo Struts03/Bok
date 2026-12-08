@@ -97,7 +97,29 @@ Under **Bank** läser du in kontoutdraget från internetbanken, helst som camt.0
 
 Har du redan bankkopplingen i Fortnox påslagen, stäng av dess automatiska avstämning för samma konto eller låt bli att läsa in banken här. Annars kan en betalning registreras på två ställen.
 
-## 7. Från skuggläge till automatik
+## 7. Underlag via e-post
+
+Varje bolag får en egen adress, t.ex. `mittbolagab-3f9a1c7b@kvitton.dindoman.se`. Leverantörer kan skicka fakturor dit och du kan vidarebefordra kvitton. Enklast är Cloudflare Email Routing, som är gratis och tar emot mejl för en domän eller underdomän du har hos Cloudflare.
+
+1. Skapa en hemlighet: `openssl rand -hex 24`. Lägg i `.env`:
+   ```
+   INBOUND_EMAIL_DOMAIN=kvitton.dindoman.se
+   INBOUND_EMAIL_SECRET=<hemligheten>
+   ```
+   Starta om med `docker compose up -d`.
+2. I Cloudflare: **Email → Email Routing**, slå på det för domänen. Cloudflare lägger till MX-posterna.
+3. Skapa en Worker med innehållet i `deploy/email-worker.js`. Under Worker-inställningarna:
+   - `BOK_URL`: `https://bok.dindoman.se`
+   - `BOK_SECRET`: hemligheten, som en hemlig variabel
+   - `FALLBACK` (valfri): din vanliga e-post, verifierad i Email Routing. Mejl hamnar där om Bok inte svarar, så att inget försvinner.
+4. Under **Routing rules**: lägg en catch-all-regel för domänen med åtgärden **Send to a Worker** och välj din Worker.
+5. Adressen står under **Inställningar → Underlag via e-post**. Skicka ett mejl med en PDF dit. Det ska synas i listan inom någon minut och tolkas som vanligt.
+
+En annan mottagningstjänst fungerar också, om den kan skicka det råa mejlet till `POST /inbound/email` med rubrikerna som i `deploy/email-worker.js`.
+
+Mejl utan bilaga men med ett digitalt kvitto i texten sparas som PDF och tolkas. Fakturor som bara är en länk ("logga in för att se din faktura") går inte att hämta automatiskt; ladda ner och släpp dem i fönstret i stället. Byt adress under Inställningar om den börjar få skräppost.
+
+## 8. Från skuggläge till automatik
 
 | Fas | Inställning | Vad du gör |
 |---|---|---|
@@ -113,7 +135,7 @@ Gränsen ändras under **Inställningar** och varje ändring loggas med värdet 
 - negativa kvitton,
 - osäker tolkning.
 
-## 8. Säkerhetskopior och drift
+## 9. Säkerhetskopior och drift
 
 - **Databasen:** `docker compose exec db pg_dump -U postgres bokforing > backup.sql` varje natt, och kopian sparas utanför servern.
 - **Underlagen:** volymen `documents` (`/data/documents`). Säkerhetskopiera den på samma sätt. Originalen ska sparas i sju år enligt bokföringslagen. Lokal disk har inget objektlås, så det här ska bytas mot objektlagring med lås innan andra bolag än ditt eget läggs in.

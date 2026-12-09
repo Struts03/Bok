@@ -11,6 +11,7 @@ import { FortnoxOAuth } from './fortnox/oauth.js';
 import { DbTokenProvider } from './fortnox/tokens.js';
 import { MemoryLedger } from './ledger/memory.js';
 import { startLedgerSync } from './services/ledger-copy.js';
+import { importFortnoxInbox } from './services/fortnox-inbox.js';
 import { demoCustomerInvoices, demoLedgerHistory, demoVoucherHistory } from './ledger/demo-history.js';
 import type { LedgerPort } from './ledger/port.js';
 import { OutboxWorker } from './outbox/worker.js';
@@ -116,6 +117,20 @@ async function ledgerSyncRound() {
   }
 }
 
+// Fortnox inkorg: nya underlag hämtas var tionde minut.
+const INBOX_EVERY_MS = 60_000;
+let lastInboxRound = 0;
+async function inboxRound() {
+  if (Date.now() - lastInboxRound < INBOX_EVERY_MS) return;
+  lastInboxRound = Date.now();
+  const due = (await db.query("SELECT client_id FROM clients_needing_inbox_check('10 minutes')")).rows as Array<{ client_id: string }>;
+  for (const { client_id } of due) {
+    await importFortnoxInbox(db, store, ledgerFor(client_id), client_id)
+      .then((r) => r.imported && console.log(`Fortnox inkorg: ${r.imported} nya underlag`))
+      .catch((e) => console.error('Fortnox inkorg:', (e as Error).message));
+  }
+}
+
 let running = false;
 const timer = setInterval(async () => {
   if (running) return;
@@ -125,6 +140,7 @@ const timer = setInterval(async () => {
     await worker.runOnce();
     await bankRound();
     await ledgerSyncRound();
+    await inboxRound();
   } catch (e) {
     console.error('Bakgrundsjobb:', (e as Error).message);
   } finally {

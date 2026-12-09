@@ -5,6 +5,7 @@ import type { HistoryInvoice, HistoryRow, HistoryVoucher } from '../domain/histo
  */
 import { DEMO_ACCOUNT_NAMES, demoLedgerVouchers } from './demo-history.js';
 import type { CustomerInvoice, FileToAttach, LedgerAccount, LedgerPort, LedgerRef, LedgerYear, SupplierInvoicePayload, SupplierPaymentPayload, SupplierRef, VoucherPayload, CustomerPaymentPayload } from './port.js';
+import { LedgerRejected } from './port.js';
 
 export class MemoryLedger implements LedgerPort {
   readonly invoices: Array<{ givenNumber: string; supplierNo: string; invoiceNo: string; totalOre: number; comments: string; booked: boolean; files: string[] }> = [];
@@ -84,7 +85,22 @@ export class MemoryLedger implements LedgerPort {
       this.rows.push({ account: 1930, debitOre: p.amountOre, creditOre: 0, date: p.date }, { account: 1510, debitOre: 0, creditOre: p.amountOre, date: p.date });
     }
   }
+  /** Filer i inkorgen, med innehåll. Kopplas de försvinner de ur inkorgen, som i Fortnox. */
+  inbox: Array<{ id: string; name: string; folder: string; bytes: Buffer }> = [];
+  connectedFiles: string[] = [];
+  async inboxFiles() {
+    return this.inbox.map((f) => ({ id: f.id, name: f.name, size: f.bytes.length, folder: f.folder }));
+  }
+  async downloadInboxFile(id: string) {
+    const f = this.inbox.find((x) => x.id === id);
+    if (!f) throw new LedgerRejected('Filen finns inte i inkorgen');
+    return f.bytes;
+  }
   async attachFile(ref: LedgerRef, file: FileToAttach) {
+    if (file.ledgerFileId && this.inbox.some((x) => x.id === file.ledgerFileId)) {
+      this.inbox = this.inbox.filter((x) => x.id !== file.ledgerFileId);
+      this.connectedFiles.push(file.ledgerFileId);
+    }
     if (ref.kind === 'supplier_invoice') this.invoices.find((x) => x.givenNumber === ref.givenNumber)?.files.push(file.filename);
   }
   /** Leverantörsfakturor som bokförts innan Bok kopplades in. */

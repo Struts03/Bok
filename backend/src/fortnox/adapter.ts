@@ -3,6 +3,7 @@ import type { VoucherLine } from '../domain/types.js';
 import {
   LedgerRejected,
   type FileToAttach,
+  type InboxFile,
   type LedgerPort,
   type LedgerRef,
   type SupplierInvoicePayload,
@@ -16,6 +17,16 @@ import {
 } from '../ledger/port.js';
 import { MARKER_FIELDS, PATHS } from './endpoints.js';
 import type { FortnoxHttp } from './http.js';
+
+interface FxInboxFolder {
+  Id?: string;
+  Name?: string;
+  Files?: Array<{ Id?: string; Name?: string; Size?: number }>;
+  Folders?: Array<{ Id?: string; Name?: string }>;
+}
+/** Inkorgens mappar som kan innehålla leverantörsfakturor och kvitton. VERIFIERA mot Fortnox. */
+const INBOX_FOLDER_IDS = new Set(['inbox_s', 'inbox_v']);
+const INBOX_FOLDER_NAMES = /leverant|verifikat|kvitto|utlägg/i;
 
 /** Fortnox anger belopp i kronor med decimaler. Internt räknar vi i öre. */
 const kr = (ore: number) => Math.round(ore) / 100;
@@ -231,18 +242,51 @@ export class FortnoxLedger implements LedgerPort {
 
   async attachFile(ref: LedgerRef, file: FileToAttach): Promise<void> {
     if (ref.kind === 'supplier_payment' || ref.kind === 'customer_payment') return; // Betalningen har inget eget underlag; kontoutdraget räcker.
+    const connect = (fileId: string) =>
+      ref.kind === 'supplier_invoice'
+        ? this.http.post(PATHS.supplierInvoiceFileConnections, { SupplierInvoiceFileConnection: { FileId: fileId, SupplierInvoiceNumber: ref.givenNumber } })
+        : this.http.post(PATHS.voucherFileConnections, { VoucherFileConnection: { FileId: fileId, VoucherNumber: ref.number, VoucherSeries: ref.series, VoucherYear: ref.year } });
+    if (file.ledgerFileId) {
+      // Filen kom från inkorgen: koppla den, så att den lämnar inkorgen och inte finns två gånger.
+      try {
+        await connect(file.ledgerFileId);
+        return;
+      } catch (e) {
+        // Borttagen eller flyttad i Fortnox sedan den hämtades: ladda upp Boks kopia i stället.
+        if (!(e instanceof LedgerRejected)) throw e;
+      }
+    }
     const form = new FormData();
     form.append('file', new Blob([new Uint8Array(file.bytes)], { type: file.mime }), file.filename);
     const up = await this.http.upload<{ File: { Id: string } }>(PATHS.inbox, form);
-    if (ref.kind === 'supplier_invoice') {
-      await this.http.post(PATHS.supplierInvoiceFileConnections, {
-        SupplierInvoiceFileConnection: { FileId: up.File.Id, SupplierInvoiceNumber: ref.givenNumber },
-      });
-    } else {
-      await this.http.post(PATHS.voucherFileConnections, {
-        VoucherFileConnection: { FileId: up.File.Id, VoucherNumber: ref.number, VoucherSeries: ref.series, VoucherYear: ref.year },
-      });
+    await connect(up.File.Id);
+  }
+
+  /**
+   * Filer i inkorgen: roten och mapparna för leverantörsfakturor och verifikationer.
+   * Kundfakturor, lön och andra mappar hoppas över. Fortnox flyttar en fil ur inkorgen när den kopplas,
+   * så det som ligger kvar är inte bokfört med underlag.
+   * VERIFIERA mappnamnen och id:na (inbox_s, inbox_v) mot Fortnox.
+   */
+  async inboxFiles(): Promise<InboxFile[]> {
+    const root = await this.http.get<{ Folder?: FxInboxFolder }>(PATHS.inbox);
+    const out: InboxFile[] = [];
+    const take = (f: FxInboxFolder | undefined, name: string) => {
+      for (const x of f?.Files ?? []) if (x.Id) out.push({ id: String(x.Id), name: String(x.Name ?? 'underlag'), size: Number(x.Size ?? 0), folder: name });
+    };
+    take(root.Folder, 'Inkorgen');
+    for (const sub of root.Folder?.Folders ?? []) {
+      const id = String(sub.Id ?? '');
+      const name = String(sub.Name ?? id);
+      if (!INBOX_FOLDER_IDS.has(id) && !INBOX_FOLDER_NAMES.test(name)) continue;
+      const r = await this.http.get<{ Folder?: FxInboxFolder }>(PATHS.inboxItem(id));
+      take(r.Folder, name);
     }
+    return out;
+  }
+
+  async downloadInboxFile(id: string): Promise<Buffer> {
+    return this.http.getBytes(PATHS.inboxItem(id));
   }
 
   async supplierInvoiceHistory(fromDate: string, onProgress?: (n: number) => void): Promise<HistoryInvoice[]> {

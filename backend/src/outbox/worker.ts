@@ -153,7 +153,9 @@ export class OutboxWorker {
         const p = row.payload.supplierInvoice!;
         const supplierNo = await this.supplierNo(row, ledger);
         await this.saveSupplierNo(row, p.supplierId, supplierNo);
-        ref = await ledger.createSupplierInvoice(p, supplierNo, row.marker);
+        // Kan redan vara registrerad direkt i Fortnox (t.ex. från inkorgen). Samma leverantör, fakturanummer och belopp
+        // är samma faktura: den bokförs inte igen. Annat belopp stoppas för en människa.
+        ref = (await ledger.findSupplierInvoice(p, supplierNo, row.marker)) ?? (await ledger.createSupplierInvoice(p, supplierNo, row.marker));
       } else if (row.kind === 'supplier_payment') {
         ref = await ledger.createSupplierPayment(row.payload.supplierPayment!, row.marker);
       } else if (row.kind === 'customer_payment') {
@@ -161,6 +163,7 @@ export class OutboxWorker {
         // Fortnox egen bankkoppling kan redan ha prickat av fakturan: registrera den inte två gånger.
         ref = (await ledger.findCustomerPayment?.(row.payload.customerPayment!, row.marker)) ?? (await ledger.createCustomerPayment(row.payload.customerPayment!, row.marker));
       } else {
+        await this.assertInboxFileUnused(row, ledger);
         ref = await ledger.createVoucher(row.payload.voucher!, row.marker);
       }
       await this.move(row, 'created', { ref, keepLease: true });
@@ -172,6 +175,22 @@ export class OutboxWorker {
       if (e instanceof LedgerUncertain) return this.move(row, 'unknown', { error: e.message, resetReconcile: true });
       // Fel innan anropet (t.ex. leverantörssökning) räknas också som osäkert.
       return this.move(row, 'unknown', { error: (e as Error).message, resetReconcile: true });
+    }
+  }
+
+  /**
+   * Ett kvitto från Fortnox inkorg som inte längre ligger där har kopplats i Fortnox, alltså troligen bokförts där.
+   * Då skapas ingen verifikation: en människa får avgöra.
+   */
+  private async assertInboxFileUnused(row: Row, ledger: LedgerPort) {
+    if (!row.payload.documentId || !ledger.inboxFiles || row.file_attached) return;
+    const fileId = await this.tx(row.client_id, async (tx) =>
+      (await tx.query('SELECT ledger_file_id FROM documents WHERE id = $1', [row.payload.documentId])).rows[0]?.ledger_file_id as string | null,
+    );
+    if (!fileId) return;
+    const inbox = await ledger.inboxFiles();
+    if (!inbox.some((f) => f.id === fileId)) {
+      throw new LedgerRejected('Underlaget finns inte längre i Fortnox inkorg. Det har troligen bokförts direkt i Fortnox. Kontrollera innan du bokför det i Bok.');
     }
   }
 
@@ -226,10 +245,10 @@ export class OutboxWorker {
       let attached = row.file_attached;
       if (!attached && row.payload.documentId) {
         const doc = await this.tx(row.client_id, async (tx) =>
-          (await tx.query('SELECT storage_key, filename, mime FROM documents WHERE id = $1', [row.payload.documentId])).rows[0],
+          (await tx.query('SELECT storage_key, filename, mime, ledger_file_id FROM documents WHERE id = $1', [row.payload.documentId])).rows[0],
         );
         if (doc) {
-          await ledger.attachFile(ref, { filename: doc.filename, mime: doc.mime, bytes: await this.docs.get(doc.storage_key) });
+          await ledger.attachFile(ref, { filename: doc.filename, mime: doc.mime, bytes: await this.docs.get(doc.storage_key), ledgerFileId: doc.ledger_file_id ?? undefined });
           attached = true;
           // Spara direkt, så att filen inte bifogas två gånger om nästa steg misslyckas.
           await this.move(row, 'created', { fileAttached: true, keepLease: true });

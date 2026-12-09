@@ -49,6 +49,10 @@ export class FortnoxHttp {
   upload<T>(path: string, form: FormData) {
     return this.request<T>('POST', path, form);
   }
+  /** Hämtar en fil som den är, t.ex. ett underlag ur inkorgen. */
+  getBytes(path: string) {
+    return this.request<Buffer>('GET', path, undefined, true);
+  }
 
   private async throttle() {
     const { requests, perMs } = FORTNOX.rateLimit;
@@ -63,7 +67,7 @@ export class FortnoxHttp {
     }
   }
 
-  async request<T>(method: Method, path: string, body?: unknown): Promise<T> {
+  async request<T>(method: Method, path: string, body?: unknown, binary = false): Promise<T> {
     const readOnly = method === 'GET';
     let refreshed = false;
     let networkRetries = 0;
@@ -77,7 +81,7 @@ export class FortnoxHttp {
           method,
           headers: {
             Authorization: `Bearer ${token}`,
-            Accept: 'application/json',
+            Accept: binary ? '*/*' : 'application/json',
             ...(body !== undefined && !isForm ? { 'Content-Type': 'application/json' } : {}),
           },
           body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
@@ -101,6 +105,7 @@ export class FortnoxHttp {
         await this.tokens.refresh();
         continue;
       }
+      if (binary && res.ok) return Buffer.from(await res.arrayBuffer()) as T;
       const text = await res.text();
       const json = text ? safeJson(text) : {};
       if (res.ok) return json as T;

@@ -82,6 +82,17 @@ export interface FileToAttach {
   filename: string;
   mime: string;
   bytes: Buffer;
+  /** Filen ligger redan i huvudbokens inkorg: koppla den i stället för att ladda upp en kopia. */
+  ledgerFileId?: string;
+}
+
+/** En fil i huvudbokens inkorg som ännu inte är kopplad till någon bokning. */
+export interface InboxFile {
+  id: string;
+  name: string;
+  size: number;
+  /** Mappen i inkorgen, t.ex. Leverantörsfakturor. */
+  folder: string;
 }
 
 /** Huvudboken sa tydligt nej. Inget skapades, så det är säkert att visa felet för en människa. */
@@ -118,6 +129,10 @@ export interface LedgerPort {
   /** Bokför betalningen. Idempotent. */
   bookkeepSupplierPayment(ref: LedgerRef): Promise<void>;
   attachFile(ref: LedgerRef, file: FileToAttach): Promise<void>;
+  /** Filer i inkorgen som kan vara leverantörsfakturor eller kvitton. */
+  inboxFiles?(): Promise<InboxFile[]>;
+  /** Filens innehåll. */
+  downloadInboxFile?(id: string): Promise<Buffer>;
   /** Sista låsta datum (inklusive), eller null om inget är låst. */
   lockedThrough(): Promise<string | null>;
   /**

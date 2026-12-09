@@ -32,6 +32,7 @@ export const PATHS = {
   voucher: (series: string, no: number, year: number) => `/vouchers/${encodeURIComponent(series)}/${no}?financialyear=${year}`,
   // Uppladdning som multipart med fältet file. Svaret har File.Id, som kopplas till fakturan eller verifikationen.
   inbox: '/inbox',
+  inboxItem: (id: string) => `/inbox/${encodeURIComponent(id)}`,
   supplierInvoiceFileConnections: '/supplierinvoicefileconnections',
   voucherFileConnections: '/voucherfileconnections',
   // Svaret: { LockedPeriod: { EndDate } }.

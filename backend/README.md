@@ -23,7 +23,7 @@ npm start              # API på :3000, tolkning och utkorg var 2:a sekund
 ```
 
 ```bash
-npm test               # 215 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik, moms, avstämning, bokslut, årsredovisning, 3:12, skattekonto, lön och API
+npm test               # 220 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik, moms, avstämning, bokslut, årsredovisning, 3:12, skattekonto, lön, Fortnox inkorg och API
 ```
 
 Testerna behöver databasen `bokforing_test` och rollerna `app_owner` (ägare) och `app_user` (appen). Se `test/helpers.ts`.
@@ -100,6 +100,12 @@ Inbetalningar kan också kopplas för hand till en obetald kundfaktura, även so
   - Själva mejlet sparas som original, och varje mejl loggas med vad det blev (Inställningar → Underlag via e-post).
   - Samma mejl två gånger tas emot en gång. Samma bilaga i två mejl blir ett underlag.
   - Adressen kan bytas om den spridits till fel personer.
+- **Fortnox inkorg:** det som skickas eller laddas upp till Fortnox inkorg hämtas till Bok var tionde minut, eller direkt med **Hämta från Fortnox nu** under Underlag. Underlagen får kanalen `fortnox` och tolkas som alla andra.
+  - Roten och mapparna för leverantörsfakturor och verifikationer läses (`inbox_s`, `inbox_v`, markerat `VERIFIERA` i `src/fortnox/adapter.ts`). Kundfakturor och andra mappar lämnas.
+  - Bara PDF, JPG och PNG upp till 20 MB. Andra filer ligger kvar i Fortnox och listas under Underlag.
+  - Varje fil hämtas en gång. Samma fil som redan kommit via e-post blir inget nytt underlag.
+  - När Bok bokför kopplas filen som ligger i inkorgen, i stället för att en kopia laddas upp. Den lämnar då inkorgen, som när man kopplar i Fortnox.
+  - Försvinner en fil ur inkorgen innan Bok bokfört den har någon kopplat den i Fortnox. Underlaget stoppas då i Bok (status Dubblett) och loggas som `handled_in_fortnox`.
 
 Mejlen tas emot av `POST /inbound/email` som rått mejl (`message/rfc822`) med `Authorization: Bearer <INBOUND_EMAIL_SECRET>` och mottagaren i `x-bok-to`. `deploy/email-worker.js` är en färdig Cloudflare Email Worker som gör det; se DRIFT.md. Adressens slumpade del gör den svår att gissa, men den som har adressen kan skicka underlag, precis som till en vanlig fakturabrevlåda.
 
@@ -276,9 +282,11 @@ Inte gjort än: fakturor på flera sidor med radspecifikation, utländska format
 - Två konsulter samtidigt: versionskontroll på fakturan och unikt index som tillåter högst en aktiv bokning per faktura.
 - Två workers samtidigt: radlås med tidsgräns (`lease_until`).
 - Timeout efter att Fortnox kan ha skapat fakturan: vårt id (`BI-…`) skrivs i Fortnox. Raden blir `unknown` och söks upp. Ett nytt försök görs först efter två sökningar utan träff.
+- Leverantörsfaktura som redan registrerats direkt i Fortnox: innan Bok skapar en faktura söks samma leverantör och fakturanummer. Samma belopp kopplas till den som finns, annat belopp stoppas för en människa.
+- Kvitto från Fortnox inkorg som kopplats i Fortnox innan Bok hann: ingen verifikation skapas, och raden blir `failed` med förklaring.
 - Worker som dör mitt i ett anrop: raden står kvar i `sending`, blir `unknown` när låset gått ut och stäms av på samma sätt.
 
-Alla fall ovan har tester i `test/flow.test.ts`.
+Alla fall ovan har tester i `test/flow.test.ts` och `test/fortnox-inbox.test.ts`.
 
 ## Kontrollerat mot Fortnox dokumentation
 

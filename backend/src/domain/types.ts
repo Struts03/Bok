@@ -2,7 +2,7 @@ import type { Ore } from './money.js';
 
 export type Outcome = 'auto' | 'ask_customer' | 'consultant' | 'block';
 
-export type Channel = 'email' | 'upload' | 'photo' | 'peppol';
+export type Channel = 'email' | 'upload' | 'photo' | 'peppol' | 'fortnox';
 
 export type PaidWith = 'company_card' | 'own_money';
 

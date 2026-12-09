@@ -32,7 +32,9 @@ export function newMarker(): string {
 export interface IncomingDocument {
   filename: string;
   mime: string;
-  channel: 'email' | 'upload' | 'photo' | 'peppol';
+  channel: 'email' | 'upload' | 'photo' | 'peppol' | 'fortnox';
+  /** Filens id i Fortnox inkorg, när den hämtades därifrån. */
+  ledgerFileId?: string;
   bytes: Buffer;
   /** För kvitton: hur köpet betalades, om uppladdaren sa det. */
   paidWith?: PaidWith;

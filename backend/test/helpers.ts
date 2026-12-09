@@ -201,7 +201,22 @@ export class FakeLedger implements LedgerPort {
     this.payments.find((x) => x.number === ref.number)!.booked = true;
   }
 
+  /** Filer i inkorgen, med innehåll. Kopplas de försvinner de ur inkorgen, som i Fortnox. */
+  inbox: Array<{ id: string; name: string; folder: string; bytes: Buffer }> = [];
+  connectedFiles: string[] = [];
+  async inboxFiles() {
+    return this.inbox.map((f) => ({ id: f.id, name: f.name, size: f.bytes.length, folder: f.folder }));
+  }
+  async downloadInboxFile(id: string) {
+    const f = this.inbox.find((x) => x.id === id);
+    if (!f) throw new LedgerRejected('Filen finns inte i inkorgen');
+    return f.bytes;
+  }
   async attachFile(ref: LedgerRef, file: FileToAttach) {
+    if (file.ledgerFileId && this.inbox.some((x) => x.id === file.ledgerFileId)) {
+      this.inbox = this.inbox.filter((x) => x.id !== file.ledgerFileId);
+      this.connectedFiles.push(file.ledgerFileId);
+    }
     if (ref.kind === 'supplier_invoice') this.invoices.find((x) => x.givenNumber === ref.givenNumber)!.files.push(file.filename);
   }
 

@@ -5,7 +5,7 @@ import { audit, clientIdsForUser, customerClientIds, withClients, type Db } from
 import type { TokenCipher } from '../fortnox/crypto.js';
 import type { FortnoxOAuth } from '../fortnox/oauth.js';
 import { saveConnection } from '../fortnox/tokens.js';
-import type { LedgerPort } from '../ledger/port.js';
+import { LedgerRejected, LedgerUncertain, type LedgerPort } from '../ledger/port.js';
 import { approve, ConflictError, confirmBankDetails, NotAllowedError, propose, registerDocument, registerInvoice, rejectInvoice } from '../services/invoices.js';
 import { createSession, login, logout, readCookie, SESSION_COOKIE, SESSION_HOURS, sessionUser, tooManyFailures } from '../auth/sessions.js';
 import { acceptInvite, answerQuestion, askCustomer, INVITE_DAYS, inviteCustomer, listCustomers, readInvite, reinviteCustomer } from '../services/customer.js';
@@ -25,6 +25,7 @@ import { annualReport, saveAnnualDraft } from '../services/annual.js';
 import { ownerAdvice, saveOwnerInputs } from '../services/owner.js';
 import { bookTaxEntries, ignoreTaxEntry, importTaxAccount, taxAccountStatus } from '../services/taxaccount.js';
 import { monthOverview } from '../services/overview.js';
+import { fortnoxInboxStatus, importFortnoxInbox } from '../services/fortnox-inbox.js';
 import { discardPayroll, EmployeeInput, markAgiFiled, payrollState, PayrollInput, postPayroll, saveEmployee } from '../services/payroll.js';
 import type { DocumentStore } from '../storage/documents.js';
 import type { ExtractionWorker } from '../extraction/worker.js';
@@ -804,6 +805,25 @@ export function buildApp(deps: AppDeps) {
     const a = await forClient(req, reply);
     if (!a) return;
     return monthOverview(db, deps.ledgerFor(a.clientId), a.clientId);
+  });
+
+  // Underlag i Fortnox inkorg: senaste kontroll, och hämtning på begäran.
+  app.get('/clients/:clientId/fortnox-inbox', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    return fortnoxInboxStatus(db, a.clientId);
+  });
+  app.post('/clients/:clientId/fortnox-inbox/import', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    try {
+      return await importFortnoxInbox(db, deps.store, deps.ledgerFor(a.clientId), a.clientId);
+    } catch (e) {
+      if (e instanceof LedgerRejected || e instanceof LedgerUncertain) {
+        return reply.code(502).send({ error: `Fortnox inkorg gick inte att läsa: ${e.message}` });
+      }
+      throw e;
+    }
   });
 
   // Lön och arbetsgivardeklaration.

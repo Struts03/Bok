@@ -95,7 +95,7 @@ const payValue = (paidWith, cardId) => (paidWith === 'own_money' ? 'own_money' :
 const payBody = (v) => (v === 'own_money' ? { paidWith: 'own_money', cardId: null } : v.startsWith('kort:') ? { paidWith: 'company_card', cardId: v.slice(5) } : { paidWith: 'company_card', cardId: null });
 const CERT = { high: 'säkert', medium: 'ganska säkert', low: 'osäkert' };
 const ERRKIND = { account: 'Fel konto', amount: 'Fel belopp', vat: 'Fel moms', date: 'Fel datum', supplier: 'Fel leverantör', not_accounting: 'Inte ett underlag', duplicate: 'Dubblett', other: 'Annat' };
-const CHANNEL = { upload: 'Uppladdat', photo: 'Foto', email: 'E-post', peppol: 'E-faktura' };
+const CHANNEL = { upload: 'Uppladdat', photo: 'Foto', email: 'E-post', peppol: 'E-faktura', fortnox: 'Fortnox inkorg' };
 const KIND = { invoice: 'Faktura', credit_note: 'Kreditfaktura', receipt: 'Kvitto', customer_invoice: 'Kundfaktura' };
 const BSTATUS = {
   unmatched: ['Väntar på kvitto', 'mut'], matched: ['Kopplad till kvitto', 'ok'], planned: ['Bokförs', 'ok'], booked: ['Bokförd', 'ok'],
@@ -500,6 +500,7 @@ async function viewDocuments(clientId) {
   const [d, mail, hs, vat] = await Promise.all([api('GET', `/clients/${clientId}/documents`), api('GET', `/clients/${clientId}/inbox`), api('GET', `/clients/${clientId}/history`).catch(() => null), api('GET', `/clients/${clientId}/vat`).catch(() => null)]);
   // Kundfakturorna läses från Fortnox; startsidan väntar inte på dem.
   const rcP = c.ledger_connected ? api('GET', `/clients/${clientId}/customer-invoices`).catch(() => null) : Promise.resolve(null);
+  const fx = c.ledger_connected ? await api('GET', `/clients/${clientId}/fortnox-inbox`).catch(() => null) : null;
   // Nästa steg efter kopplingen: lär av historiken, och godkänn det som lärts.
   const next = !c.ledger_connected || !hs ? null
     : !hs.last ? ['Lär Bok av bokföringen i Fortnox', 'Bok läser hur leverantörerna har bokförts de senaste två åren och föreslår regler. Sedan bokförs återkommande fakturor automatiskt.', 'Läs historiken']
@@ -517,16 +518,31 @@ async function viewDocuments(clientId) {
     <label class="drop" id="drop"><span class="big">+</span><b>Släpp fakturor och kvitton var som helst i fönstret</b><span class="small mut">Eller klicka för att välja. PDF eller bild. Allt tolkas direkt, och det som är säkert bokförs.</span>
       <input type="file" id="file" multiple accept="application/pdf,image/*" hidden></label>
     ${mail.address ? h`<p class="small mut mailrow">Eller mejla och vidarebefordra till ${addr(mail.address)}</p>` : ''}
+    ${fx ? h`<div class="small mut mailrow" id="fxinbox">Det som kommer in i Fortnox inkorg hämtas också hit, var tionde minut. ${fx.checkedAt ? `Senast kontrollerad ${when(fx.checkedAt)}.` : 'Inte kontrollerad än.'}
+      <button class="btn sm" id="fxget">Hämta från Fortnox nu</button>
+      ${fx.skipped.length ? h`<div style="margin-top:4px">Ligger kvar i Fortnox, läses inte in: ${fx.skipped.map((x) => `${x.name} (${x.reason.toLowerCase()})`).join(', ')}</div>` : ''}</div>` : ''}
     <div class="sect"><h2>Underlag</h2><span class="small mut">${d.items.length} senaste</span></div>
     ${d.items.length ? h`<div class="card scroll" style="padding:4px 8px"><table class="stack"><thead><tr><th>Fil</th><th>Typ</th><th>Faktura</th><th class="num">Belopp</th><th>Läge</th></tr></thead>
       <tbody>${d.items.map((x) => h`<tr class="row" data-href="${x.invoice_id ? `#/k/${clientId}/f/${x.invoice_id}` : `#/k/${clientId}/u/${x.id}`}">
-        <td data-l="Fil">${x.filename}<div class="small mut">${when(x.received_at)}</div></td><td data-l="Typ">${DOCTYPE[x.doc_type] || '–'}</td>
+        <td data-l="Fil">${x.filename}<div class="small mut">${when(x.received_at)}${x.channel === 'fortnox' ? ' · från Fortnox inkorg' : ''}</div></td><td data-l="Typ">${DOCTYPE[x.doc_type] || '–'}</td>
         <td data-l="Faktura">${x.supplier_name ? h`${x.supplier_name} <span class="mut">${x.invoice_no}</span>` : '–'}</td>
         <td data-l="Belopp" class="num">${x.total_ore == null ? '' : money(x.total_ore)}</td>
         <td data-l="Läge">${x.invoice_status ? chip(STATUS[x.invoice_status] || [x.invoice_status, 'mut']) : chip(EXTRACTION[x.extraction_status] || [x.extraction_status, 'mut'])}</td></tr>`)}</tbody></table></div>`
       : h`<div class="card empty">Inga underlag än.</div>`}</div>`, `#/k/${clientId}/underlag`);
   document.querySelectorAll('tr[data-href]').forEach((tr) => (tr.onclick = () => go(tr.dataset.href)));
   $('#file').onchange = (e) => upload(clientId, [...e.target.files]);
+  if ($('#fxget')) $('#fxget').onclick = async (e) => {
+    e.target.disabled = true;
+    e.target.textContent = 'Hämtar…';
+    try {
+      const r = await api('POST', `/clients/${clientId}/fortnox-inbox/import`);
+      toast(r.imported ? `${plural(r.imported, 'nytt underlag', 'nya underlag')} från Fortnox. De tolkas nu.`
+        : r.inInbox ? 'Inget nytt i Fortnox inkorg.' : 'Fortnox inkorg är tom.');
+      if (r.handledInFortnox) toast(`${plural(r.handledInFortnox, 'underlag har', 'underlag har')} bokförts direkt i Fortnox och stoppats här.`);
+      await refreshMe();
+      route();
+    } catch (err) { fail(err); e.target.disabled = false; e.target.textContent = 'Hämta från Fortnox nu'; }
+  };
   S.view = null;
   rcP.then((r) => {
     const el = $('#rcnote');

@@ -146,6 +146,7 @@ async function route() {
     else if ((r = m(/^#\/k\/([\w-]+)\/bokslut(?:\/(\d{4}))?$/))) await viewYearEnd(r[1], r[2]);
     else if ((r = m(/^#\/k\/([\w-]+)\/arsredovisning(?:\/(\d{4}))?$/))) await viewAnnual(r[1], r[2]);
     else if ((r = m(/^#\/k\/([\w-]+)\/lon-utdelning$/))) await viewOwner(r[1]);
+    else if ((r = m(/^#\/k\/([\w-]+)\/skattekonto$/))) await viewTaxAccount(r[1]);
     else await viewQueue();
   } catch (e) {
     if (e.message === 'Inte inloggad') return;
@@ -170,7 +171,7 @@ function shell(content, active = location.hash) {
       <div class="grp">Klienter</div>
       ${S.clients.map((c) => h`
         ${nl(`#/k/${c.id}/underlag`, c.name, c.open_invoices + c.open_documents ? h`<b>${c.open_invoices + c.open_documents}</b>` : '')}
-        ${active.startsWith(`#/k/${c.id}`) ? h`${nl(`#/k/${c.id}/bank`, h`<span class="mut" style="padding-left:10px">Bank</span>`, c.open_bank ? h`<b>${c.open_bank}</b>` : '')}${nl(`#/k/${c.id}/kundfakturor`, h`<span class="mut" style="padding-left:10px">Kundfakturor</span>`)}${nl(`#/k/${c.id}/moms`, h`<span class="mut" style="padding-left:10px">Moms</span>`)}${nl(`#/k/${c.id}/avstamning`, h`<span class="mut" style="padding-left:10px">Avstämning</span>`)}${nl(`#/k/${c.id}/bokslut`, h`<span class="mut" style="padding-left:10px">Bokslut</span>`)}${nl(`#/k/${c.id}/arsredovisning`, h`<span class="mut" style="padding-left:10px">Årsredovisning</span>`)}${nl(`#/k/${c.id}/lon-utdelning`, h`<span class="mut" style="padding-left:10px">Lön eller utdelning</span>`)}${nl(`#/k/${c.id}/utfall`, h`<span class="mut" style="padding-left:10px">Utfall</span>`)}${nl(`#/k/${c.id}/leverantorer`, h`<span class="mut" style="padding-left:10px">Leverantörer och regler</span>`)}${nl(`#/k/${c.id}/kunder`, h`<span class="mut" style="padding-left:10px">Kundens användare</span>`)}${nl(`#/k/${c.id}/installningar`, h`<span class="mut" style="padding-left:10px">Inställningar</span>`)}` : ''}`)}
+        ${active.startsWith(`#/k/${c.id}`) ? h`${nl(`#/k/${c.id}/bank`, h`<span class="mut" style="padding-left:10px">Bank</span>`, c.open_bank ? h`<b>${c.open_bank}</b>` : '')}${nl(`#/k/${c.id}/kundfakturor`, h`<span class="mut" style="padding-left:10px">Kundfakturor</span>`)}${nl(`#/k/${c.id}/moms`, h`<span class="mut" style="padding-left:10px">Moms</span>`)}${nl(`#/k/${c.id}/avstamning`, h`<span class="mut" style="padding-left:10px">Avstämning</span>`)}${nl(`#/k/${c.id}/skattekonto`, h`<span class="mut" style="padding-left:10px">Skattekonto</span>`)}${nl(`#/k/${c.id}/bokslut`, h`<span class="mut" style="padding-left:10px">Bokslut</span>`)}${nl(`#/k/${c.id}/arsredovisning`, h`<span class="mut" style="padding-left:10px">Årsredovisning</span>`)}${nl(`#/k/${c.id}/lon-utdelning`, h`<span class="mut" style="padding-left:10px">Lön eller utdelning</span>`)}${nl(`#/k/${c.id}/utfall`, h`<span class="mut" style="padding-left:10px">Utfall</span>`)}${nl(`#/k/${c.id}/leverantorer`, h`<span class="mut" style="padding-left:10px">Leverantörer och regler</span>`)}${nl(`#/k/${c.id}/kunder`, h`<span class="mut" style="padding-left:10px">Kundens användare</span>`)}${nl(`#/k/${c.id}/installningar`, h`<span class="mut" style="padding-left:10px">Inställningar</span>`)}` : ''}`)}
       <div class="who"><span class="who-name">${S.me.name}<br></span><button class="back" data-act="logout">Logga ut</button></div>
     </nav>
     <main id="main" tabindex="-1">${content}</main></div>`);
@@ -1078,6 +1079,80 @@ async function viewClosing(clientId) {
     await viewClosing(clientId);
   };
   if (running) setTimeout(() => { if (location.hash === here) viewClosing(clientId).catch(fail); }, 2500);
+}
+
+/* ---------- Skattekonto ---------- */
+async function viewTaxAccount(clientId) {
+  const c = client(clientId);
+  if (!c) throw new Error('Klienten finns inte eller du saknar behörighet');
+  const r = await api('GET', `/clients/${clientId}/tax-account`);
+  const here = `#/k/${clientId}/skattekonto`;
+  const sv = r.skatteverket;
+  const head = h`<div class="top"><div><h1>Skattekonto</h1><div class="sub">${c.name} · ${r.lastImport ? `Senast inläst ${when(r.lastImport.at)} av ${r.lastImport.by}` : 'Inget inläst från Skatteverket ännu'}${r.syncing ? ' · Hämtar bokföringen från Fortnox …' : ''}</div></div>
+    <div class="tools"><button class="btn${sv ? '' : ' pri'}" data-act="import">Klistra in från Skatteverket</button></div></div>`;
+  const diffOk = r.differenceOre === 0;
+  // Det som återstår när raderna som saknas är bokförda. Annat än noll: äldre rader eller fel i 1630.
+  const unexplained = r.differenceOre == null ? null : r.differenceOre - r.missingSumOre;
+  const kpis = h`<div class="kpis">
+    <div class="card kpi"><div class="n">${sv ? wholeKr(sv.balanceOre) : '–'} <small>kr</small></div><div class="l">Saldo hos Skatteverket</div><div class="c">${sv ? `enligt skattekontot ${longDate(sv.date)}` : 'klistra in transaktionerna för att se det'}</div></div>
+    <div class="card kpi"><div class="n">${wholeKr(sv ? r.ledger.atSkvDateOre : r.ledger.balanceOre)} <small>kr</small></div><div class="l">Konto 1630 i bokföringen</div><div class="c">${sv ? `samma dag, ${longDate(sv.date)}` : 'i dag'}${sv && r.ledger.balanceOre !== r.ledger.atSkvDateOre ? `, ${wholeKr(r.ledger.balanceOre)} kr i dag` : ''}</div></div>
+    <div class="card kpi"><div class="n" style="${r.differenceOre ? 'color:var(--amb)' : ''}">${r.differenceOre == null ? '–' : wholeKr(r.differenceOre)} <small>kr</small></div><div class="l">Skillnad</div><div class="c">${r.differenceOre == null ? 'räknas när saldot är inläst' : diffOk ? 'skattekontot stämmer med bokföringen' : unexplained === 0 ? `förklaras av ${plural(r.missing.length, 'rad', 'rader')} som saknas i bokföringen` : `${wholeKr(unexplained)} kr förklaras inte av inlästa rader. Klistra in hela året, eller se över 1630 i Fortnox.`}</div></div>
+    <div class="card kpi"><div class="n" style="${r.shortfallOre ? 'color:var(--red)' : ''}">${wholeKr(r.shortfallOre)} <small>kr</small></div><div class="l">Att betala in</div><div class="c">${r.shortfallOre ? `senast ${longDate(r.payBy)}, för det som dras de närmaste 45 dagarna` : r.upcoming.length ? 'saldot räcker till det som dras härnäst' : 'inget känt som dras härnäst'}</div></div>
+  </div>`;
+  const missing = r.missing.length ? h`<div class="card stack3"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px"><b>${plural(r.missing.length, 'rad saknas', 'rader saknas')} i bokföringen</b><span class="small mut">${wholeKr(r.missingSumOre)} kr sammanlagt</span></div>
+      <span class="small mut">Jag har konterat dem nedan. Bok skapar en verifikation per rad i Fortnox, mot konto 1630.</span>
+      <table><thead><tr><th style="width:28px"></th><th>Datum</th><th>Text hos Skatteverket</th><th>Konto</th><th class="num">Belopp</th><th></th></tr></thead><tbody>
+      ${r.missing.map((x) => h`<tr><td>${x.suggestion ? h`<input type="checkbox" data-pick="${x.id}" checked>` : ''}</td><td class="nw">${x.date}</td><td>${x.text}</td>
+        <td>${x.suggestion ? h`${x.suggestion.account} <span class="small mut">${x.suggestion.label}</span>` : h`<span class="small" style="color:var(--amb)">Ingen kontering, bokför för hand</span>`}</td>
+        <td class="num">${wholeKr(x.amountOre)}</td><td class="num"><button class="btn sm" data-ign="${x.id}">Ignorera</button></td></tr>`)}</tbody></table>
+      <div class="acts"><button class="btn pri" data-act="book">Bokför valda i Fortnox</button><span class="small mut">Positivt belopp ökar skattekontot (1630 debet).</span></div></div>`
+    : sv ? h`<div class="card stack3"><b>Varje rad hos Skatteverket finns i bokföringen</b><span class="small mut">${[r.matchedCount ? `${plural(r.matchedCount, 'rad matchad', 'rader matchade')} mot 1630 på belopp och datum` : '', r.done.length ? `${plural(r.done.length, 'rad', 'rader')} bokförda eller ignorerade här` : ''].filter(Boolean).join(', ')}.</span></div>` : '';
+  const up = h`<div class="card stack3"><b>Det här dras från skattekontot härnäst</b>
+    ${r.upcoming.length ? h`<table><tbody>${r.upcoming.map((u) => h`<tr><td class="nw" style="width:110px">${longDate(u.due)}</td><td>${u.what}<div class="small mut">${u.note ?? ''}</div></td><td class="num">${wholeKr(u.ore)} kr</td></tr>`)}</tbody></table>
+      <span class="small mut">${r.shortfallOre ? `Saldot räcker inte. Betala in ${wholeKr(r.shortfallOre)} kr senast ${longDate(r.payBy)}, till Skatteverkets bankgiro 5050-1055 med bolagets OCR.` : 'Saldot på skattekontot räcker.'} Beräknat ur bokföringen, inte ur Skatteverkets besked.</span>`
+      : h`<span class="small mut">Inget i bokföringen tyder på moms, löneskatter eller preliminärskatt som ska dras de närmaste veckorna.</span>`}</div>`;
+  const pr = r.prelim;
+  const prelim = pr ? h`<div class="card stack3"><b>Preliminärskatt ${pr.yearId} mot bolagsskatten</b>
+    <table><tbody><tr><td>Debiterad preliminärskatt hittills (2518)</td><td class="num">${wholeKr(pr.paidOre)} kr</td></tr>
+      <tr><td>Beräknad bolagsskatt för året${pr.monthsElapsed < 11 ? h` <span class="small mut">(uppräknad från ${plural(pr.monthsElapsed, 'månad', 'månader')})</span>` : ''}</td><td class="num">${wholeKr(pr.estimatedTaxOre)} kr</td></tr>
+      <tr class="tot"><td>${pr.diffOre > 0 ? 'Troligen för lite' : 'Troligen tillräckligt'}</td><td class="num">${wholeKr(Math.abs(pr.diffOre))} kr</td></tr></tbody></table>
+    <span class="small mut">${pr.diffOre > 5_000_000 ? 'Gör en fyllnadsinbetalning i god tid före deklarationen, eller ändra preliminärskatten hos Skatteverket, så slipper bolaget kostnadsränta.' : pr.diffOre > 0 ? 'Mellanskillnaden är liten. En fyllnadsinbetalning före deklarationen minskar kostnadsräntan.' : 'Betalar bolaget mycket mer än skatten kan du sänka preliminärskatten hos Skatteverket.'} Bolagsskatten kommer från bokslutsförslaget.</span></div>` : '';
+  const done = r.done.length ? h`<details class="card small"><summary>${plural(r.done.length, 'avgjord rad', 'avgjorda rader')}</summary><table style="margin-top:8px"><tbody>${r.done.map((d) => h`<tr><td class="nw">${d.date}</td><td>${d.text}</td><td class="num">${wholeKr(d.amountOre)}</td><td class="mut">${d.status === 'booked' ? `Bokförd ${d.voucherRef ?? ''}` : 'Ignorerad'} · ${d.decidedBy ?? ''}</td></tr>`)}</tbody></table></details>` : '';
+  const intro = !sv ? h`<div class="card stack3"><b>Stäm av skattekontot mot bokföringen</b>
+    <span class="small mut">Skatteverket har inget öppet API för skattekontot. Logga in på skatteverket.se, öppna Skattekonto för bolaget, markera transaktionerna och kopiera. Klistra sedan in dem här. Bok jämför med konto 1630, konterar det som saknas och visar vad som dras härnäst.</span></div>` : '';
+  shell(h`<div class="fadein">${head}${!r.hasCopy ? h`<div class="card small mut">Bokföringen är inte hämtad. Hämta den under <a href="#/k/${clientId}/avstamning">Avstämning</a> först.</div>` : ''}${kpis}${intro}${missing}
+    <div class="ye" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:16px">${up}${prelim}</div>${done}</div>`, here);
+
+  $('[data-act=import]').onclick = async () => {
+    const a = await ask({ title: 'Klistra in från skattekontot', text: 'Markera tabellen med transaktioner i Skatteverkets e-tjänst, kopiera och klistra in. Datum, text, belopp och saldo läses. Rader som redan finns läses inte in igen.',
+      fields: [{ name: 'text', label: 'Transaktioner', textarea: true, required: true }], ok: 'Läs' });
+    if (!a) return;
+    try {
+      const p = await api('POST', `/clients/${clientId}/tax-account/import`, { text: a.text, dryRun: true });
+      const ok = await ask({ title: `${plural(p.rows, 'rad', 'rader')} hittade`, ok: 'Läs in',
+        text: `${p.from} – ${p.to}, sammanlagt ${wholeKr(p.sumOre)} kr.${p.balanceOre != null ? ` Saldo ${wholeKr(p.balanceOre)} kr den ${longDate(p.balanceDate)}.` : ' Inget saldo hittades, så avstämningen mot 1630 görs inte.'}${p.skipped ? ` ${plural(p.skipped, 'rad', 'rader')} utan datum hoppades över.` : ''}` });
+      if (!ok) return;
+      const res = await api('POST', `/clients/${clientId}/tax-account/import`, { text: a.text });
+      toast(res.added ? `${plural(res.added, 'ny rad', 'nya rader')} inlästa` : 'Inga nya rader, allt fanns redan');
+      await viewTaxAccount(clientId);
+    } catch (e) { fail(e); }
+  };
+  const bk = $('[data-act=book]');
+  if (bk) bk.onclick = async () => {
+    const ids = [...document.querySelectorAll('[data-pick]')].filter((x) => x.checked).map((x) => x.dataset.pick);
+    if (!ids.length) return toast('Välj minst en rad');
+    bk.disabled = true;
+    try {
+      const res = await api('POST', `/clients/${clientId}/tax-account/book`, { ids });
+      const errs = res.results.filter((x) => x.error);
+      toast(`${plural(res.booked, 'verifikation', 'verifikationer')} skapade i Fortnox${errs.length ? `, ${errs.length} misslyckades: ${errs[0].error}` : ''}`);
+      await viewTaxAccount(clientId);
+    } catch (e) { bk.disabled = false; fail(e); }
+  };
+  document.querySelectorAll('[data-ign]').forEach((b) => { b.onclick = async () => {
+    try { await api('POST', `/clients/${clientId}/tax-account/${b.dataset.ign}/ignore`); await viewTaxAccount(clientId); } catch (e) { fail(e); }
+  }; });
+  if (r.syncing) setTimeout(() => { if (location.hash === here && !$('#dlg.on')) viewTaxAccount(clientId).catch(fail); }, 2500);
 }
 
 /* ---------- Bokslut ---------- */

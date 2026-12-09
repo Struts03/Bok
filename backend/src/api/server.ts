@@ -23,6 +23,7 @@ import { closingStatus, startLedgerSync } from '../services/ledger-copy.js';
 import { postYearEnd, saveYearEndDraft, yearEndStatus } from '../services/yearend.js';
 import { annualReport, saveAnnualDraft } from '../services/annual.js';
 import { ownerAdvice, saveOwnerInputs } from '../services/owner.js';
+import { bookTaxEntries, ignoreTaxEntry, importTaxAccount, taxAccountStatus } from '../services/taxaccount.js';
 import type { DocumentStore } from '../storage/documents.js';
 import type { ExtractionWorker } from '../extraction/worker.js';
 
@@ -765,6 +766,33 @@ export function buildApp(deps: AppDeps) {
     if (!a) return;
     await saveOwnerInputs(db, a.u.name, a.clientId, req.body);
     return ownerAdvice(db, a.clientId);
+  });
+
+  // Skattekontot.
+  app.get('/clients/:clientId/tax-account', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    return taxAccountStatus(db, a.clientId);
+  });
+  app.post('/clients/:clientId/tax-account/import', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    const b = z.object({ text: z.string().min(1), dryRun: z.boolean().optional() }).parse(req.body);
+    return importTaxAccount(db, a.u.name, a.clientId, b.text, b.dryRun ?? false);
+  });
+  app.post('/clients/:clientId/tax-account/book', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    const b = z.object({ ids: z.array(z.string().uuid()).min(1).max(200) }).parse(req.body);
+    const r = await bookTaxEntries(db, deps.ledgerFor(a.clientId), a.u.name, a.clientId, b.ids);
+    if (r.booked) startLedgerSync(db, deps.ledgerFor(a.clientId), a.u.name, a.clientId).then((x) => x.done).catch(() => {});
+    return r;
+  });
+  app.post('/clients/:clientId/tax-account/:entryId/ignore', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    await ignoreTaxEntry(db, a.u.name, a.clientId, (req.params as { entryId: string }).entryId);
+    return { ok: true };
   });
 
   // Leverantörer med regelversioner. Versioner som väntar på godkännande syns för alla utom den som föreslog.

@@ -23,7 +23,7 @@ npm start              # API på :3000, tolkning och utkorg var 2:a sekund
 ```
 
 ```bash
-npm test               # 201 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik, moms, avstämning, bokslut, årsredovisning, 3:12 och API
+npm test               # 205 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik, moms, avstämning, bokslut, årsredovisning, 3:12, skattekonto och API
 ```
 
 Testerna behöver databasen `bokforing_test` och rollerna `app_owner` (ägare) och `app_user` (appen). Se `test/helpers.ts`.
@@ -181,6 +181,15 @@ Under **Lön eller utdelning** räknar Bok enligt 3:12-reglerna från 2026:
 - **Lön i år:** jämförelse av lön 0 kr, vid brytpunkten, vid 8 inkomstbasbelopp och hela vinsten som lön, med utdelning nästa år, pengar till ägaren och hur många öre per krona av bolagets vinst som når ägaren. Anger ägaren vad hen behöver efter skatt räknar Bok fram den lägsta lön som räcker.
 
 Lön räknas förenklat (kommunalskatt och statlig skatt över brytpunkten, utan grundavdrag och jobbskatteavdrag). Inkomstbasbeloppen och reglerna kommer från sekundära källor och står i en regeltabell i `src/domain/owner.ts`, markerad `VERIFIERA`. Det är beslutsunderlag, inte skatterådgivning.
+
+## Skattekonto
+
+Skatteverket har inget öppet API för skattekontot. Därför klistrar man in transaktionerna från e-tjänsten (Skattekonto, markera tabellen och kopiera) på sidan **Skattekonto**. Bok läser datum, text, belopp och saldo, med tab mellan kolumnerna eller mellanslag. Rader som redan finns läses inte in igen.
+
+- **Avstämning:** saldot hos Skatteverket jämförs med 1630 i Boks kopia av bokföringen samma dag. Rader som inte finns på 1630 (samma belopp, högst sju dagars skillnad) listas med förslag på konto: ränta 8314/8423, inbetalning och utbetalning mot bankkontot, moms 2650, arbetsgivaravgifter 2731, avdragen skatt 2710, preliminärskatt 2518. Den del av skillnaden som raderna inte förklarar visas för sig.
+- **Bokföring:** valda rader bokförs som en verifikation var i Fortnox, med markör så att ett nytt försök inte skapar dubbletter. Låsta perioder hoppas över. Rader kan också ignoreras.
+- **Härnäst:** moms för senast avslutade period, löneskatter och F-skatt, beräknat ur bokföringen. Räcker inte saldot visas vad som ska betalas in och när.
+- **Preliminärskatt mot bolagsskatt:** debiterad preliminärskatt i år mot bolagsskatten i bokslutsförslaget, uppräknad till helår.
 
 ## Lär av Fortnox
 

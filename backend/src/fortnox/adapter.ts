@@ -10,6 +10,7 @@ import {
   type SupplierPaymentPayload,
   type CustomerPaymentPayload,
   type CustomerInvoice,
+  type LedgerPayable,
   type LedgerAccount,
   type LedgerYear,
   type SupplierRef,
@@ -50,8 +51,14 @@ interface FxHistoryInvoice {
 interface FxSupplierInvoice {
   GivenNumber: string | number;
   SupplierNumber: string;
+  SupplierName?: string;
   InvoiceNumber?: string;
+  OCR?: string;
+  InvoiceDate?: string;
+  DueDate?: string;
+  Currency?: string;
   Total?: number | string;
+  Balance?: number | string;
   Booked?: boolean;
   Cancelled?: boolean;
   Comments?: string;
@@ -410,6 +417,24 @@ export class FortnoxLedger implements LedgerPort {
     // Betalda: fakturadatum sedan paidSince räcker för betaltiden. Max 1000 st.
     const paid = (await list({ filter: 'fullypaid', fromdate: paidSince }, 2)).map(map);
     return { unpaid, paid };
+  }
+
+  async unpaidSupplierInvoices(): Promise<LedgerPayable[]> {
+    const out: LedgerPayable[] = [];
+    for (let page = 1; page <= 20; page++) {
+      const q = new URLSearchParams({ filter: 'unpaid', limit: '500', page: String(page) });
+      const r = await this.http.get<{ SupplierInvoices?: FxSupplierInvoice[]; MetaInformation?: { '@TotalPages'?: number } }>(`${PATHS.supplierInvoices}?${q}`);
+      for (const x of r.SupplierInvoices ?? []) {
+        if (x.Cancelled) continue;
+        out.push({
+          givenNumber: String(x.GivenNumber), supplierNo: String(x.SupplierNumber), supplierName: x.SupplierName ?? '', invoiceNo: String(x.InvoiceNumber ?? ''),
+          ocr: x.OCR || null, date: String(x.InvoiceDate ?? ''), dueDate: String(x.DueDate ?? x.InvoiceDate ?? ''), currency: x.Currency ?? 'SEK',
+          totalOre: ore(x.Total ?? 0), balanceOre: ore(x.Balance ?? 0), booked: x.Booked !== false,
+        });
+      }
+      if (page >= Number(r.MetaInformation?.['@TotalPages'] ?? 1)) break;
+    }
+    return out;
   }
 
   async lockedThrough(): Promise<string | null> {

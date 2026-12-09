@@ -28,7 +28,8 @@ export interface IntentPayload {
   supplierInvoice?: SupplierInvoicePayload & { supplierId: string };
   voucher?: VoucherPayload;
   /** Betalning av en leverantörsfaktura vi själva bokfört. invoiceId är vår faktura. */
-  supplierPayment?: SupplierPaymentPayload & { invoiceId: string };
+  /** invoiceId är null för en faktura som bara finns i Fortnox. */
+  supplierPayment?: SupplierPaymentPayload & { invoiceId: string | null };
   /** Inbetalning på en kundfaktura i huvudboken. */
   customerPayment?: CustomerPaymentPayload;
   documentId?: string;
@@ -157,7 +158,8 @@ export class OutboxWorker {
         // är samma faktura: den bokförs inte igen. Annat belopp stoppas för en människa.
         ref = (await ledger.findSupplierInvoice(p, supplierNo, row.marker)) ?? (await ledger.createSupplierInvoice(p, supplierNo, row.marker));
       } else if (row.kind === 'supplier_payment') {
-        ref = await ledger.createSupplierPayment(row.payload.supplierPayment!, row.marker);
+        // Kan redan vara registrerad, t.ex. av Fortnox egen bankkoppling: registrera den inte två gånger.
+        ref = (await ledger.findSupplierPayment(row.payload.supplierPayment!, row.marker)) ?? (await ledger.createSupplierPayment(row.payload.supplierPayment!, row.marker));
       } else if (row.kind === 'customer_payment') {
         if (!ledger.createCustomerPayment) throw new LedgerRejected('Huvudboken kan inte registrera inbetalningar på kundfakturor');
         // Fortnox egen bankkoppling kan redan ha prickat av fakturan: registrera den inte två gånger.

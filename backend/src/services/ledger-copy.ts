@@ -8,6 +8,7 @@ import type { VatPeriodKind } from '../domain/vat.js';
 import type { LedgerPort } from '../ledger/port.js';
 import { ConflictError, NotAllowedError } from './invoices.js';
 import { receivables } from './receivables.js';
+import { ledgerPayables, payablesOutstandingOre } from './payables.js';
 import { bankBalanceCheck } from './bank.js';
 import type { Check } from '../domain/closing.js';
 
@@ -94,10 +95,13 @@ export async function closingStatus(db: Db, ledger: LedgerPort, clientId: string
   if (!data.year) return { sync: data.sync, lastDone: data.lastDone, year: null, review: null };
   // Kundreskontran används om den går att läsa. Annars hoppas den kontrollen över.
   const rc = await receivables(db, ledger, clientId).catch(() => null);
+  const ap = payablesOutstandingOre(await ledgerPayables(ledger));
   const review = closingReview({
     year: { from: data.year.from, to: data.year.to }, accounts: data.accounts!, rows: data.rows!, today,
     vatKind: data.client.vat_period as VatPeriodKind, bankAccount: data.client.bank_account,
     receivablesOre: rc?.available ? rc.outstandingOre : null,
+    // Bara för innevarande år: listan gäller i dag.
+    payablesOre: data.year.to >= today ? ap : null,
   });
   const bal = await withClients(db, [clientId], (tx) => bankBalanceCheck(tx, data.client.bank_account));
   review.checks.push(bankCheck(bal, today));

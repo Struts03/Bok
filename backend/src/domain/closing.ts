@@ -58,6 +58,8 @@ export interface ClosingInput {
   bankAccount: number;
   /** Obetalt enligt kundreskontran, om den gick att läsa. */
   receivablesOre?: number | null;
+  /** Obetalt på bokförda leverantörsfakturor enligt leverantörsreskontran, eller null. */
+  payablesOre?: number | null;
 }
 
 const krFmt = new Intl.NumberFormat('sv-SE', { maximumFractionDigits: 0 });
@@ -119,6 +121,15 @@ export function closingReview(i: ClosingInput) {
     checks.push(Math.abs(diff) <= 100
       ? { level: 'ok', title: 'Kundfordringarna stämmer med obetalda kundfakturor' }
       : { level: 'warn', title: 'Kundfordringarna stämmer inte med kundreskontran', detail: `1510 visar ${kr(ar)}, obetalda kundfakturor ${kr(i.receivablesOre)}. Skillnad ${kr(diff)}. Troligen en inbetalning som bokförts utan att fakturan prickats av.` });
+  }
+
+  // 5b. Leverantörsskulder mot leverantörsreskontran.
+  if (i.payablesOre != null) {
+    const ap = -(bal.get(2440) ?? 0);
+    const diff = ap - i.payablesOre;
+    checks.push(Math.abs(diff) <= 100
+      ? { level: 'ok', title: 'Leverantörsskulderna stämmer med obetalda leverantörsfakturor' }
+      : { level: 'warn', title: 'Leverantörsskulderna stämmer inte med leverantörsreskontran', detail: `2440 visar ${kr(ap)}, obetalda leverantörsfakturor ${kr(i.payablesOre)}. Skillnad ${kr(diff)}. Troligen en betalning som bokförts som verifikation utan att fakturan prickats av, eller en faktura som bokförts utan leverantörsreskontran.` });
   }
 
   // 6. Skattekontot kan bara stämmas av mot Skatteverket.

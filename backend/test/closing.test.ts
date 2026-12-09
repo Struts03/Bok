@@ -58,6 +58,17 @@ describe('avstämning', () => {
     expect(byTitle['Kundfordringarna stämmer inte med kundreskontran']?.level).toBe('warn');
   });
 
+  it('leverantörsskulderna mot leverantörsreskontran', () => {
+    const withAp = [...input.rows,
+      { voucher: '2026:L1', date: '2026-06-01', account: 5410, debitOre: 400_000, creditOre: 0 },
+      { voucher: '2026:L1', date: '2026-06-01', account: 2440, debitOre: 0, creditOre: 400_000 }];
+    const title = (p: number) => closingReview({ ...input, rows: withAp, payablesOre: p }).checks.find((c) => c.title.startsWith('Leverantörsskulderna'));
+    expect(title(400_000)?.level).toBe('ok');
+    expect(title(150_000)).toMatchObject({ level: 'warn', title: 'Leverantörsskulderna stämmer inte med leverantörsreskontran' });
+    expect(title(150_000)?.detail).toMatch(/2440 visar 4\s000 kr/);
+    expect(closingReview({ ...input, rows: withAp }).checks.some((c) => c.title.startsWith('Leverantörsskulderna'))).toBe(false);
+  });
+
   it('negativ bank och saknade ingående balanser', () => {
     const r = closingReview({ ...input, accounts: accounts.map((a) => ({ ...a, ibOre: null })) });
     expect(r.checks.map((c) => c.title)).toEqual(expect.arrayContaining(['Ingående balanser saknas']));

@@ -23,7 +23,7 @@ npm start              # API på :3000, tolkning och utkorg var 2:a sekund
 ```
 
 ```bash
-npm test               # 220 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik, moms, avstämning, bokslut, årsredovisning, 3:12, skattekonto, lön, Fortnox inkorg och API
+npm test               # 224 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik, moms, avstämning, bokslut, årsredovisning, 3:12, skattekonto, lön, Fortnox inkorg och API
 ```
 
 Testerna behöver databasen `bokforing_test` och rollerna `app_owner` (ägare) och `app_user` (appen). Se `test/helpers.ts`.
@@ -76,7 +76,7 @@ Kontoutdraget läses in som camt.053 (ISO 20022) eller CSV från internetbanken 
 
 | Raden är | Det som händer |
 |---|---|
-| Betalning av en bokförd leverantörsfaktura (samma belopp och OCR, fakturanummer eller leverantörens namn) | Betalningen registreras och bokförs i Fortnox via utkorgen (2440 mot banken). |
+| Betalning av en obetald leverantörsfaktura, bokförd via Bok eller registrerad direkt i Fortnox (samma belopp som det som återstår, och OCR, fakturanummer eller leverantörens namn) | Betalningen registreras och bokförs i Fortnox via utkorgen (2440 mot banken). |
 | Inbetalning på en obetald kundfaktura i Fortnox (samma belopp som det som återstår, och OCR, fakturanummer eller kundens namn) | Inbetalningen registreras på fakturan och bokförs i Fortnox via utkorgen (1510 mot banken). Bara samma belopp blir ett förslag. |
 | Kortköp med kvitto (samma belopp, namn, högst 7 dagar efter kvittot) | Kopplas till kvittot. Ingen ny bokning, kvittot är redan bokfört mot 1930. |
 | Text som en godkänd bankregel känner igen (t.ex. "AVGIFT" → 6570) | Bokförs som verifikation, inom bolagets beloppsgräns och utanför låst period. |
@@ -88,6 +88,8 @@ Kontoutdraget läses in som camt.053 (ISO 20022) eller CSV från internetbanken 
 Hellre ingen träff än en gissning: bara samma belopp, eller två fakturor som passar, blir ett förslag och aldrig automatik. Bankregler följer samma fyraögonsprincip som leverantörsregler (i ensamläge: tre handbokförda rader på samma konto). Matchningen körs efter varje import och var femte minut.
 
 Inbetalningar kan också kopplas för hand till en obetald kundfaktura, även som delbetalning. Kundfakturorna läses färskt från Fortnox före varje matchning, och utkorgen letar efter en registrerad inbetalning innan den skapar en, så att en faktura som Fortnox egen bankkoppling redan prickat av inte betalas två gånger. Kräver behörigheten Kundfaktura i Fortnox.
+
+Leverantörsfakturorna läses på samma sätt färskt från Fortnox (obetalda, bokförda, i SEK). En faktura som redan betalats i Fortnox matchas inte, och fakturor som registrerats direkt i Fortnox kan betalas härifrån, automatiskt vid säker träff eller med **Koppla**, även som delbetalning. Utkorgen letar efter en registrerad betalning innan den skapar en. Under Avstämning jämförs dessutom 2440 med det som återstår på obetalda leverantörsfakturor.
 
 ## Underlag in
 

@@ -757,6 +757,7 @@ async function viewBank(clientId, filter = S.bankFilter || 'open', source = S.ba
       return r ? h`<button class="btn" data-act="book" data-id="${t.id}" data-acct="${r.account}" data-vat="${r.vat_rate}">Bokför på ${r.account}</button>` : '';
     }
     if (m.kind === 'customer_payment') return h`<button class="btn" data-act="cust-one" data-id="${t.id}" data-inv="${m.invoiceNumber}">Faktura ${m.invoiceNumber}</button>`;
+    if (m.kind === 'supplier_payment' && m.invoiceId.startsWith('fx:')) return h`<button class="btn" data-act="lpay-one" data-id="${t.id}" data-inv="${m.invoiceId.slice(3)}">Koppla till fakturan i Fortnox</button>`;
     return h`<button class="btn" data-act="match-one" data-id="${t.id}" data-inv="${m.invoiceId}">Koppla till förslaget</button>`;
   };
   const open = (t) => ['unmatched', 'awaiting_customer', 'awaiting_review'].includes(t.status);
@@ -849,6 +850,7 @@ async function viewBank(clientId, filter = S.bankFilter || 'open', source = S.ba
     }
   }));
   document.querySelectorAll('[data-act=match-one]').forEach((el) => (el.onclick = () => decide(tx(el.dataset.id), { action: 'match', invoiceId: el.dataset.inv }, 'Kopplad.')));
+  document.querySelectorAll('[data-act=lpay-one]').forEach((el) => (el.onclick = () => decide(tx(el.dataset.id), { action: 'ledger_payment', givenNumber: el.dataset.inv }, 'Betalningen registreras på fakturan i Fortnox.')));
   document.querySelectorAll('[data-act=cust-one]').forEach((el) => (el.onclick = () => decide(tx(el.dataset.id), { action: 'customer_payment', invoiceNumber: el.dataset.inv }, `Inbetalningen registreras på faktura ${el.dataset.inv} i Fortnox.`)));
   document.querySelectorAll('[data-act=match]').forEach((el) => (el.onclick = async () => {
     const t = tx(el.dataset.id);
@@ -862,12 +864,15 @@ async function viewBank(clientId, filter = S.bankFilter || 'open', source = S.ba
       if (r) decide(t, { action: 'customer_payment', invoiceNumber: r.n }, `Inbetalningen registreras på faktura ${r.n} i Fortnox.`);
       return;
     }
-    if (!cands.length) { toast(`Ingen bokförd faktura eller kvitto på ${money(-t.amount_ore)} som saknar bankrad.`); return; }
+    if (!cands.length) { toast(`Ingen bokförd faktura eller kvitto på ${money(-t.amount_ore)} som saknar bankrad, och ingen obetald leverantörsfaktura i Fortnox på minst det beloppet.`); return; }
     const r = await ask({
       title: `Koppla ${money(t.amount_ore)}`, text: `${t.date} · ${t.text}`, ok: 'Koppla',
-      fields: [{ name: 'invoiceId', label: 'Underlag med samma belopp', value: cands[0].id, options: cands.map((x) => [x.id, `${KIND[x.kind]} ${x.kind === 'receipt' ? '' : x.invoice_no + ' '}· ${x.supplier_name} · ${x.invoice_date}`]) }],
+      fields: [{ name: 'invoiceId', label: 'Underlag eller faktura i Fortnox', value: cands[0].id, options: cands.map((x) => [x.id, x.kind === 'ledger_invoice'
+        ? `Faktura i Fortnox ${x.invoice_no} · ${x.supplier_name} · ${money(x.total_ore)} kvar · förfaller ${x.invoice_date}`
+        : `${KIND[x.kind]} ${x.kind === 'receipt' ? '' : x.invoice_no + ' '}· ${x.supplier_name} · ${x.invoice_date}`]) }],
     });
-    if (r) decide(t, { action: 'match', invoiceId: r.invoiceId }, 'Kopplad.');
+    if (r && r.invoiceId.startsWith('fx:')) decide(t, { action: 'ledger_payment', givenNumber: r.invoiceId.slice(3) }, 'Betalningen registreras på fakturan i Fortnox.');
+    else if (r) decide(t, { action: 'match', invoiceId: r.invoiceId }, 'Kopplad.');
   }));
   document.querySelectorAll('[data-act=ignore]').forEach((el) => (el.onclick = async () => {
     const t = tx(el.dataset.id);

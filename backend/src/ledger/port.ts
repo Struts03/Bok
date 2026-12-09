@@ -63,6 +63,22 @@ export interface SupplierPaymentPayload {
   bankAccount: number;
 }
 
+/** Obetald leverantörsfaktura i huvudboken. Belopp i fakturans valuta. */
+export interface LedgerPayable {
+  /** Fortnox GivenNumber, det som betalningar registreras på. */
+  givenNumber: string;
+  supplierNo: string;
+  supplierName: string;
+  invoiceNo: string;
+  ocr: string | null;
+  date: string;
+  dueDate: string;
+  currency: string;
+  totalOre: Ore;
+  balanceOre: Ore;
+  booked: boolean;
+}
+
 /** Inbetalning från en kund på en kundfaktura i huvudboken, till bankkontot. */
 export interface CustomerPaymentPayload {
   /** Kundfakturans nummer i huvudboken (Fortnox DocumentNumber). */
@@ -150,6 +166,8 @@ export interface LedgerPort {
   yearVouchers?(year: LedgerYear, known: Set<string>, onProgress?: (n: number) => void): Promise<HistoryVoucher[]>;
   /** Obetalda kundfakturor och de som betalats sedan paidSince. Valfri. Kräver behörigheten invoice i Fortnox. */
   customerInvoices?(paidSince: string): Promise<{ unpaid: CustomerInvoice[]; paid: CustomerInvoice[] }>;
+  /** Obetalda leverantörsfakturor i huvudboken, oavsett vem som registrerat dem. */
+  unpaidSupplierInvoices?(): Promise<LedgerPayable[]>;
   /** Registrerar en inbetalning på en kundfaktura. Valfri, liksom de två nedan. Inte idempotent: en gång per marker. */
   createCustomerPayment?(p: CustomerPaymentPayload, marker: string): Promise<LedgerRef>;
   /** Letar efter en registrerad inbetalning på fakturan med samma belopp och datum. */

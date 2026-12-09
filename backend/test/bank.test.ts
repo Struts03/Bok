@@ -6,7 +6,7 @@ import { bankLines, dayEndBalances, fingerprints, matchBankLine, nameMatches, pa
 import { ExtractionWorker } from '../src/extraction/worker.js';
 import { OutboxWorker } from '../src/outbox/worker.js';
 import { answerQuestion } from '../src/services/customer.js';
-import { approveBankRule, bankBalanceCheck, decideBankTransaction, importStatement, proposeBankRule, reconcileBank } from '../src/services/bank.js';
+import { approveBankRule, bankBalanceCheck, decideBankTransaction, importStatement, matchCandidates, proposeBankRule, reconcileBank } from '../src/services/bank.js';
 import { bankCheck, startLedgerSync } from '../src/services/ledger-copy.js';
 import { withClients } from '../src/db/pool.js';
 import { propose, registerDocument, registerInvoice } from '../src/services/invoices.js';
@@ -400,6 +400,51 @@ describe('inbetalningar från kunder', () => {
     await outbox();
     expect(ledger.customerPayments.map((p) => [p.invoiceNumber, p.amountOre])).toEqual([['1043', 2_500_000], ['1045', 400_000], ['1045', 590_000]]);
     expect(ledger.customers.unpaid).toHaveLength(0);
+  });
+});
+
+describe('leverantörsfakturor registrerade direkt i Fortnox', () => {
+  const fx = (givenNumber: string, supplierName: string, balanceOre: number, ocr: string | null = null) => ({
+    givenNumber, supplierNo: '9', supplierName, invoiceNo: `F${givenNumber}`, ocr, date: '2026-11-20', dueDate: '2026-12-10',
+    currency: 'SEK', totalOre: balanceOre, balanceOre, booked: true,
+  });
+
+  it('en säker betalning registreras på fakturan i Fortnox, och bara en gång', async () => {
+    ledger.extraPayables.push(fx('207', 'Elbolaget Norr AB', 125_000, '551200'));
+    const r = await importStatement(db, ERIK, IDS.alfa, { filename: 'a.csv', bytes: csv(['2026-12-09;BG ELBOLAGET NORR;551200;-1 250,00']) },
+      { today: '2026-12-09', payables: await ledger.unpaidSupplierInvoices() });
+    expect(r.matched.payments).toBe(1);
+    expect(await byText('ELBOLAGET')).toMatchObject({ status: 'planned', invoice_id: null });
+    await outbox();
+    expect(ledger.payments).toEqual([{ number: '1', invoiceRef: '207', amountOre: 125_000, date: '2026-12-09', bankAccount: 1930, booked: true }]);
+    expect((await byText('ELBOLAGET')).status).toBe('booked');
+    // Samma belopp igen: fakturan är betald och matchas inte.
+    const r2 = await importStatement(db, ERIK, IDS.alfa, { filename: 'b.csv', bytes: csv(['2026-12-10;BG ELBOLAGET NORR;551200;-1 250,00']) },
+      { today: '2026-12-10', payables: await ledger.unpaidSupplierInvoices() });
+    expect(r2.matched.payments).toBe(0);
+  });
+
+  it('en faktura från Bok som redan betalats i Fortnox matchas inte igen', async () => {
+    await bookedInvoice();
+    ledger.payments.push({ number: '50', invoiceRef: '101', amountOre: 1_000_000, date: '2026-12-08', bankAccount: 1930, booked: true });
+    const r = await importStatement(db, ERIK, IDS.alfa, { filename: 'dec.csv', bytes: Buffer.from(SWEDBANK) }, { today: '2026-12-08', payables: await ledger.unpaidSupplierInvoices() });
+    expect(r.matched.payments).toBe(0);
+    expect((await byText('NORDISK')).status).not.toBe('planned');
+    expect(ledger.payments).toHaveLength(1);
+  });
+
+  it('delbetalning efter beslut, med förslag bland kandidaterna', async () => {
+    ledger.extraPayables.push(fx('208', 'Konsult Väst AB', 500_000));
+    await importStatement(db, ERIK, IDS.alfa, { filename: 'a.csv', bytes: csv(['2026-12-09;OVERFORING;;-2 000,00']) }, { today: '2026-12-09', payables: await ledger.unpaidSupplierInvoices() });
+    const t = await byText('OVERFORING');
+    expect(t.status).not.toBe('planned');
+    const cands = await matchCandidates(db, IDS.alfa, t.id, [], await ledger.unpaidSupplierInvoices());
+    expect(cands).toEqual([expect.objectContaining({ id: 'fx:208', kind: 'ledger_invoice', total_ore: 500_000 })]);
+    await expect(decideBankTransaction(db, ERIK, IDS.alfa, t.id, t.version, { action: 'ledger_payment', givenNumber: '999' }, { payables: await ledger.unpaidSupplierInvoices() })).rejects.toThrow(/inte obetald/);
+    await decideBankTransaction(db, ERIK, IDS.alfa, t.id, t.version, { action: 'ledger_payment', givenNumber: '208' }, { payables: await ledger.unpaidSupplierInvoices() });
+    await outbox();
+    expect(ledger.payments.map((p) => [p.invoiceRef, p.amountOre])).toEqual([['208', 200_000]]);
+    expect((await ledger.unpaidSupplierInvoices()).find((x) => x.givenNumber === '208')!.balanceOre).toBe(300_000);
   });
 });
 

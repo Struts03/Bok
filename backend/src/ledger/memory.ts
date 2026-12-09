@@ -5,7 +5,7 @@ import type { HistoryInvoice, HistoryRow, HistoryVoucher } from '../domain/histo
  */
 import { DEMO_ACCOUNT_NAMES, demoLedgerVouchers } from './demo-history.js';
 import type { CustomerInvoice, FileToAttach, LedgerAccount, LedgerPort, LedgerRef, LedgerYear, SupplierInvoicePayload, SupplierPaymentPayload, SupplierRef, VoucherPayload, CustomerPaymentPayload } from './port.js';
-import { LedgerRejected } from './port.js';
+import { LedgerRejected, type LedgerPayable } from './port.js';
 
 export class MemoryLedger implements LedgerPort {
   readonly invoices: Array<{ givenNumber: string; supplierNo: string; invoiceNo: string; totalOre: number; comments: string; booked: boolean; files: string[] }> = [];
@@ -151,6 +151,17 @@ export class MemoryLedger implements LedgerPort {
   }
   /** Kundfakturor: obetalda och betalda. */
   customers: { unpaid: CustomerInvoice[]; paid: CustomerInvoice[] } = { unpaid: [], paid: [] };
+  /** Leverantörsfakturor som registrerats direkt i huvudboken, utanför Bok. */
+  extraPayables: LedgerPayable[] = [];
+  async unpaidSupplierInvoices(): Promise<LedgerPayable[]> {
+    const paid = (ref: string) => this.payments.filter((x) => x.invoiceRef === ref).reduce((a, x) => a + x.amountOre, 0);
+    const own = this.invoices.map((x) => ({
+      givenNumber: x.givenNumber, supplierNo: x.supplierNo, supplierName: '', invoiceNo: x.invoiceNo, ocr: null, date: '', dueDate: '',
+      currency: 'SEK', totalOre: x.totalOre, balanceOre: x.totalOre - paid(x.givenNumber), booked: x.booked,
+    }));
+    const extra = this.extraPayables.map((x) => ({ ...x, balanceOre: x.balanceOre - paid(x.givenNumber) }));
+    return [...own, ...extra].filter((x) => x.balanceOre > 0);
+  }
   async customerInvoices(paidSince: string) {
     return { unpaid: this.customers.unpaid, paid: this.customers.paid.filter((x) => x.date >= paidSince) };
   }

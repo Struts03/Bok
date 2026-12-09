@@ -19,6 +19,7 @@ import { approveRuleVersion, bookedWithAccount, createSupplier, proposeRuleVersi
 import { approveLearnedRules, historyStatus, startHistoryImport } from '../services/history.js';
 import { computeVat, vatOverview, vatPeriodDetail } from '../services/vat.js';
 import { openReceivables, receivables } from '../services/receivables.js';
+import { ledgerPayables } from '../services/payables.js';
 import { closingStatus, startLedgerSync } from '../services/ledger-copy.js';
 import { postYearEnd, saveYearEndDraft, yearEndStatus } from '../services/yearend.js';
 import { annualReport, saveAnnualDraft } from '../services/annual.js';
@@ -484,13 +485,13 @@ export function buildApp(deps: AppDeps) {
     const b = z.object({ filename: z.string().min(1).max(255), contentBase64: z.string().min(1), cardId: z.string().uuid().optional() }).parse(req.body);
     const bytes = Buffer.from(b.contentBase64, 'base64');
     if (bytes.length > 10 * 1024 * 1024) throw new NotAllowedError('Kontoutdraget är större än 10 MB');
-    return reply.code(201).send(await importStatement(db, a.u, a.clientId, { filename: b.filename, bytes }, { lockedThrough: await lockedOrNull(a.clientId), cardId: b.cardId, receivables: b.cardId ? [] : await receivablesFor(a.clientId) }));
+    return reply.code(201).send(await importStatement(db, a.u, a.clientId, { filename: b.filename, bytes }, { lockedThrough: await lockedOrNull(a.clientId), cardId: b.cardId, receivables: b.cardId ? [] : await receivablesFor(a.clientId), payables: b.cardId ? null : await ledgerPayables(deps.ledgerFor(a.clientId)) }));
   });
 
   app.get('/clients/:clientId/bank/:id/candidates', async (req, reply) => {
     const a = await forClient(req, reply);
     if (!a) return;
-    return matchCandidates(db, a.clientId, (req.params as { id: string }).id, await receivablesFor(a.clientId));
+    return matchCandidates(db, a.clientId, (req.params as { id: string }).id, await receivablesFor(a.clientId), await ledgerPayables(deps.ledgerFor(a.clientId)));
   });
 
   app.post('/clients/:clientId/bank/:id/decide', async (req, reply) => {
@@ -500,10 +501,11 @@ export function buildApp(deps: AppDeps) {
       z.object({ action: z.literal('book'), account: z.number().int().min(1000).max(8999), vatRate: z.union([z.literal(0), z.literal(6), z.literal(12), z.literal(25)]), note: z.string().max(500).optional() }),
       z.object({ action: z.literal('match'), invoiceId: z.string().uuid() }),
       z.object({ action: z.literal('customer_payment'), invoiceNumber: z.string().min(1).max(30) }),
+      z.object({ action: z.literal('ledger_payment'), givenNumber: z.string().regex(/^\d{1,12}$/) }),
       z.object({ action: z.literal('ignore'), note: z.string().trim().min(3, 'Skriv varför raden inte ska bokföras').max(500) }),
     ])).parse(req.body);
     const { expectedVersion, ...d } = b;
-    return decideBankTransaction(db, a.u, a.clientId, (req.params as { id: string }).id, expectedVersion, d, { lockedThrough: await lockedOrNull(a.clientId), receivables: d.action === 'customer_payment' ? await receivablesFor(a.clientId) : [] });
+    return decideBankTransaction(db, a.u, a.clientId, (req.params as { id: string }).id, expectedVersion, d, { lockedThrough: await lockedOrNull(a.clientId), receivables: d.action === 'customer_payment' ? await receivablesFor(a.clientId) : [], payables: d.action === 'ledger_payment' ? await ledgerPayables(deps.ledgerFor(a.clientId)) : null });
   });
 
   app.post('/clients/:clientId/bank-rules', async (req, reply) => {

@@ -29,6 +29,7 @@ import { ownerAdvice, saveOwnerInputs } from '../services/owner.js';
 import { bookTaxEntries, ignoreTaxEntry, importTaxAccount, taxAccountStatus } from '../services/taxaccount.js';
 import { monthOverview } from '../services/overview.js';
 import { closeDryRun } from '../services/closedryrun.js';
+import { onboardingStatus, previewFacit, saveFacit } from '../services/onboarding.js';
 import { pendingWrites, releaseWrite, resolveWrite, writeCandidates } from '../services/writegate.js';
 import { defaultClosePeriod, monthCloseStatus } from '../services/monthclose.js';
 import { fortnoxInboxStatus, importFortnoxInbox } from '../services/fortnox-inbox.js';
@@ -743,6 +744,27 @@ export function buildApp(deps: AppDeps) {
     const a = await forClient(req, reply);
     if (!a) return;
     return { payments: await writeCandidates(db, deps.ledgerFor(a.clientId), a.clientId, (req.params as { intentId: string }).intentId) };
+  });
+  // Kom igång: stegen till att Bok har allt, och balansräkningen per förra bokslutet som facit.
+  app.get('/clients/:clientId/onboarding', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    return onboardingStatus(db, a.clientId);
+  });
+  app.post('/clients/:clientId/opening-facit/preview', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    const b = z.object({ filename: z.string().min(1).max(255), contentBase64: z.string().min(1), asOf: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) }).parse(req.body);
+    const bytes = Buffer.from(b.contentBase64, 'base64');
+    if (bytes.length > 10 * 1024 * 1024) throw new NotAllowedError('Filen är större än 10 MB');
+    return previewFacit(db, a.clientId, { filename: b.filename, bytes, asOf: b.asOf });
+  });
+  app.post('/clients/:clientId/opening-facit', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    const b = z.object({ asOf: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), filename: z.string().min(1).max(255), source: z.enum(['sie', 'text']),
+      accounts: z.array(z.object({ account: z.number().int().min(1000).max(2999), name: z.string().max(200), ore: z.number().int() })).min(1).max(2000) }).parse(req.body);
+    return saveFacit(db, a.u, a.clientId, b);
   });
   // Facitkörning: ett kontoutdrag för en redan bokförd månad jämförs med Fortnox. Skriver ingenting.
   app.post('/clients/:clientId/close-dry-run', async (req, reply) => {

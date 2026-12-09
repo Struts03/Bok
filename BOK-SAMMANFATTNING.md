@@ -74,6 +74,7 @@ Menyn är grupperad efter när arbetet görs:
 
 - **Att göra** – stängningen av senast avslutade månad (det som stoppar och det som behöver förklaras), fakturor och underlag att granska och bankrader att avgöra, över alla bolag. Moms, lön, skattekonto och bokslut syns ännu bara under Översikt.
 - **Översikt** – det som ska göras för bolaget, sena saker först, med sista dag. Räknas om varje gång och gäller "i dag", inte en viss månad.
+- **Kom igång** – stegen till att Bok har allt, och balansräkningen per förra bokslutet som facit.
 - **Månadsstängning** – om en månad är redo för stängning, med underlag för varje kontroll.
 - **Löpande:** Underlag, Bank, Kundfakturor, Lön
 - **Skatt och moms:** Moms, Skattekonto
@@ -178,6 +179,8 @@ En ren funktion (`src/domain/monthclose.ts`) avgör om en månad är redo för s
 Steg 2 är klart: bankrader som redan är bokförda i Fortnox paras med verifikationerna på bankkontot (samma belopp, högst 3 dagar isär) och får statusen *Bokförd i Fortnox* i stället för att bli frågor eller nya bokningar. Kontoutdragets täckning kontrolleras (period, saldo före den 1:a och på sista dagen, rader som går ihop mellan saldona). En facitkörning på stängningssidan jämför ett kontoutdrag för en bokförd månad med Fortnox, rad för rad, i en skrivskyddad transaktion (`src/services/closedryrun.ts`, `src/domain/dryrun.ts`).
 
 Steg 3 är klart: skrivspärren (`clients.write_approval`, tillstånden `held` och `verify`, `src/services/writegate.ts`). Automatiska skrivningar väntar på godkännande i Att göra, osäkra utfall skickas aldrig igen av sig själv, och en betalning som liknar en befintlig i Fortnox (samma belopp, ±5 dagar) eller överstiger det som återstår stoppas för kontroll.
+
+Dessutom finns sidan **Kom igång** (`src/services/onboarding.ts`, `src/domain/openingfacit.ts`): stegen till att Bok har allt, och uppladdning av balansräkningen per förra bokslutet (SIE, PDF eller text) som jämförs med Fortnox utgående saldon och årets ingående balanser.
 
 Kvar enligt planen: förklaringar och uppgifter som sparas, öppnas igen och mäts, och reskontror och skattekonto per månad.
 

@@ -23,7 +23,7 @@ npm start              # API på :3000, tolkning och utkorg var 2:a sekund
 ```
 
 ```bash
-npm test               # 247 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik, moms, avstämning, bokslut, årsredovisning, 3:12, skattekonto, lön, Fortnox inkorg, kalender, K10, månadsstängning och API
+npm test               # 252 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik, moms, avstämning, bokslut, årsredovisning, 3:12, skattekonto, lön, Fortnox inkorg, kalender, K10, månadsstängning och API
 ```
 
 Testerna behöver databasen `bokforing_test` och rollerna `app_owner` (ägare) och `app_user` (appen). Se `test/helpers.ts`.
@@ -166,6 +166,15 @@ En skillnad mellan banken och bankkontot förklaras bara av obokade bankrader oc
 **Bankrader som redan är bokförda i Fortnox** paras med verifikationerna på bankkontot i Boks kopia (samma belopp, högst 3 dagar isär, en till en, närmast i tid) och får statusen *Bokförd i Fortnox*. De skapar ingen bokning och ingen fråga. Detta sker först i varje bankmatchning.
 
 **Facitkörning:** längst ner på sidan väljer man kontoutdraget för en månad som redan är bokförd. Bok visar per bankrad vad den hade gjort (motkonto, eller att den hade frågat) och vilken verifikation som faktiskt finns i Fortnox, med utfallet *samma konto*, *annat konto*, *hade frågat dig* eller *saknas i Fortnox*, och listar bokningar på bankkontot som saknas i utdraget. Kontrollerna körs med utdraget i stället för de inlästa bankraderna. Allt körs i en skrivskyddad transaktion: utdraget läses inte in och inget skrivs (`POST /clients/:id/close-dry-run`, testat med radräkning före och efter).
+
+## Kom igång
+
+Första sidan under bolaget visar stegen till att Bok har allt den behöver, med status för varje: Fortnox kopplat, bokföringen hämtad, inställningarna (moms, bankkonto, skrivspärren), balansräkningen per förra bokslutet, ingående balanser för i år, kontoutdrag från årets början till nu, skattekontot och att underlag kommer in. Överst står nästa steg.
+
+**Balansräkningen per förra bokslutet** (t.ex. 2025-12-31) laddas upp som SIE 4 (`#UB 0`, bäst), som Fortnox balansrapport i PDF (sista beloppet på raden är utgående balans) eller som en lista där raderna börjar med kontonummer. En uppställd balansräkning med skulder och eget kapital som positiva tal känns igen och vänds. Bok visar vad den läste, om det går jämnt ut och jämförelsen innan något sparas. Sparad jämförs den varje gång med Boks kopia, konto för konto:
+
+- *Fortnox skiljer:* årets bokföring i Fortnox stämmer inte med balansräkningen. Bokslutet är troligen inte helt bokfört i Fortnox.
+- *Ingående balans fel:* året stämmer, men nästa års ingående balans gör det inte. Rättas genom att uppdatera de ingående balanserna från föregående år i Fortnox.
 
 ## Skrivspärren
 

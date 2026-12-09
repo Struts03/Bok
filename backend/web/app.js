@@ -145,6 +145,7 @@ async function route() {
     else if ((r = m(/^#\/k\/([\w-]+)\/kundfakturor$/))) await viewReceivables(r[1]);
     else if ((r = m(/^#\/k\/([\w-]+)\/avstamning$/))) await viewClosing(r[1]);
     else if ((r = m(/^#\/k\/([\w-]+)\/stangning(?:\/(\d{4}-\d{2}))?$/))) await viewMonthClose(r[1], r[2]);
+    else if ((r = m(/^#\/k\/([\w-]+)\/kom-igang$/))) await viewOnboarding(r[1]);
     else if ((r = m(/^#\/k\/([\w-]+)\/bokslut(?:\/(\d{4}))?$/))) await viewYearEnd(r[1], r[2]);
     else if ((r = m(/^#\/k\/([\w-]+)\/arsredovisning(?:\/(\d{4}))?$/))) await viewAnnual(r[1], r[2]);
     else if ((r = m(/^#\/k\/([\w-]+)\/lon-utdelning$/))) await viewOwner(r[1]);
@@ -188,6 +189,7 @@ function clientMenu(c, nl, showName) {
   const g = (title, items) => h`<div class="grp">${title}</div>${items}`;
   return h`<div class="cmenu">
     ${showName ? h`<div class="cname">${c.name}</div>` : ''}
+    ${nl(k('kom-igang'), 'Kom igång')}
     ${nl(k('oversikt'), 'Översikt')}
     ${nl(k('stangning'), 'Månadsstängning')}
     ${g('Löpande', h`${nl(k('underlag'), 'Underlag', docs ? h`<b>${docs}</b>` : '')}${nl(k('bank'), 'Bank', c.open_bank ? h`<b>${c.open_bank}</b>` : '')}${nl(k('kundfakturor'), 'Kundfakturor')}${nl(k('lon'), 'Lön')}`)}
@@ -332,6 +334,55 @@ const findingHref = (clientId, period, f) => f.view === 'avstamning' || f.view =
 /* ---------- Månadsstängning ---------- */
 const EVK = { voucher: 'Verifikation', bank: 'Bankrad', invoice: 'Underlag', document: 'Underlag', intent: 'Bokning', account: 'Saldo', balance: 'Kontoutdrag', sync: 'Hämtning' };
 const shiftMonth = (p, n) => { const d = new Date(`${p}-01T00:00:00Z`); d.setUTCMonth(d.getUTCMonth() + n); return d.toISOString().slice(0, 7); };
+/* ---------- Kom igång ---------- */
+const FSTAT = { ok: ['Stämmer', 'ok'], opening: ['Ingående balans fel', 'review'], books: ['Fortnox skiljer', 'block'], both: ['Fortnox och ingående skiljer', 'block'] };
+function facitTable(cmp, asOf) {
+  const bad = cmp.rows.filter((r) => r.status !== 'ok');
+  const row = (r) => h`<tr><td data-l="Konto" class="nw">${r.account}</td><td data-l="Namn">${r.name}</td><td data-l="Balansräkningen" class="num">${wholeKr(r.facitOre)}</td>
+    <td data-l="Fortnox ${asOf}" class="num">${cmp.yearInCopy ? wholeKr(r.closingOre) : '–'}</td><td data-l="Ingående i år" class="num">${r.openingOre == null ? '–' : wholeKr(r.openingOre)}</td><td data-l="">${chip(FSTAT[r.status])}</td></tr>`;
+  return h`<table class="stack" style="margin-top:6px"><thead><tr><th>Konto</th><th>Namn</th><th class="num">Balansräkningen</th><th class="num">Fortnox ${asOf}</th><th class="num">Ingående i år</th><th></th></tr></thead>
+    <tbody>${bad.map(row)}</tbody></table>
+    ${cmp.rows.length > bad.length ? h`<details class="small" style="margin-top:6px"><summary class="mut">${plural(cmp.rows.length - bad.length, 'konto stämmer', 'konton stämmer')}</summary><table class="stack"><tbody>${cmp.rows.filter((r) => r.status === 'ok').map(row)}</tbody></table></details>` : ''}`;
+}
+async function viewOnboarding(clientId) {
+  const c = client(clientId);
+  if (!c) throw new Error('Klienten finns inte eller du saknar behörighet');
+  const o = await api('GET', `/clients/${clientId}/onboarding`);
+  const icon = (s) => h`<span class="ic ${s === 'done' ? 'ok' : s === 'problem' ? 'fail' : 'warn'}">${s === 'done' ? '✓' : '!'}</span>`;
+  const next = o.steps.find((s) => s.status !== 'done');
+  shell(h`<div class="fadein">
+    <div class="top"><div><h1>Kom igång</h1><div class="sub">${c.name} · ${o.done} av ${o.steps.length} klara</div></div></div>
+    <div class="card stack3"><b>${next ? `Nästa steg: ${next.title}` : 'Bok har allt den behöver'}</b><span class="small mut">${next ? (next.action || next.detail) : 'Följ Att göra och Månadsstängning varje månad.'}</span></div>
+    <div class="card"><ul class="chk">${o.steps.map((s, i) => h`<li>${icon(s.status)}<span style="min-width:0;flex:1"><b style="font-weight:500">${i + 1}. ${s.title}</b>
+      <div class="small mut">${s.detail}</div>${s.action ? h`<div class="small">${s.action}${s.href && s.href !== 'kom-igang' ? h` <a href="#/k/${clientId}/${s.href}">Öppna →</a>` : ''}</div>` : ''}</span></li>`)}</ul></div>
+    <div class="sect"><h2>Balansräkningen per ${o.prevEnd}</h2></div>
+    <div class="card stack3">
+      ${o.facit ? h`<span class="small mut">${o.facit.filename}, uppladdad av ${o.facit.uploadedBy} ${when(o.facit.uploadedAt)}. Jämförs med Boks kopia av Fortnox varje gång sidan öppnas.</span>${facitTable(o.facit, o.prevEnd)}` : ''}
+      <span class="small mut">Ladda upp balansräkningen från bokslutet: helst SIE-filen (SIE 4) från redovisningskonsulten, annars balansrapporten från Fortnox som PDF, eller en lista där varje rad börjar med kontonummer. Bok visar vad den läste innan något sparas.</span>
+      <div><label class="btn">${o.facit ? 'Ladda upp en ny' : 'Välj fil'}<input type="file" accept=".se,.si,.sie,.pdf,.txt,.csv" data-act="facit" hidden></label></div><div id="facit"></div>
+    </div>
+  </div>`, `#/k/${clientId}/kom-igang`);
+  $('[data-act=facit]').onchange = async (ev) => {
+    const f = ev.target.files[0];
+    if (!f) return;
+    const out = $('#facit');
+    out.innerHTML = '<span class="spin"></span>';
+    try {
+      const p = await api('POST', `/clients/${clientId}/opening-facit/preview`, { filename: f.name, contentBase64: await readB64(f), asOf: o.prevEnd });
+      const pr = p.parsed, cmp = p.comparison;
+      out.innerHTML = val(h`<div class="stack3">
+        <div class="small"><b>${pr.accounts.length} konton lästa per ${pr.date}</b>${pr.source === 'sie' ? ' ur SIE-filen' : ''}. ${pr.convention === 'flipped' ? 'Skulder och eget kapital stod som positiva tal och har vänts. ' : ''}${pr.sumOre === 0 ? 'Balansräkningen går jämnt ut.' : h`<span style="color:var(--amb)">Summan blir ${wholeKr(pr.sumOre)}, inte 0. Saknas årets resultat eller ett konto? Kontrollera innan du sparar.</span>`}${pr.skipped.length ? ` ${pr.skipped.length} rader kunde inte läsas.` : ''}</div>
+        ${pr.date !== o.prevEnd ? h`<div class="small" style="color:var(--amb)">Filen gäller ${pr.date}, inte ${o.prevEnd}.</div>` : ''}
+        <div class="small">${cmp.yearInCopy ? `${cmp.booksDiff} konton skiljer mot Fortnox per ${pr.date}${cmp.nextYear ? `, ${cmp.openingDiff} mot ingående balanser ${cmp.nextYear.from}` : ''}.` : `Året som slutar ${pr.date} finns inte i Boks kopia.`}</div>
+        ${facitTable(cmp, pr.date)}
+        <div><button class="btn pri" data-act="savefacit">Spara som facit</button></div></div>`);
+      $('[data-act=savefacit]').onclick = async () => {
+        try { await api('POST', `/clients/${clientId}/opening-facit`, { asOf: pr.date, filename: f.name, source: pr.source, accounts: pr.accounts }); viewOnboarding(clientId).catch(fail); } catch (e) { fail(e); }
+      };
+    } catch (e) { out.innerHTML = val(h`<p class="small" style="color:var(--red)">${e.message}</p>`); }
+  };
+}
+
 async function viewMonthClose(clientId, period) {
   const c = client(clientId);
   if (!c) throw new Error('Klienten finns inte eller du saknar behörighet');

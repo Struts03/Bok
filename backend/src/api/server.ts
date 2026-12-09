@@ -24,6 +24,7 @@ import { postYearEnd, saveYearEndDraft, yearEndStatus } from '../services/yearen
 import { annualReport, saveAnnualDraft } from '../services/annual.js';
 import { ownerAdvice, saveOwnerInputs } from '../services/owner.js';
 import { bookTaxEntries, ignoreTaxEntry, importTaxAccount, taxAccountStatus } from '../services/taxaccount.js';
+import { monthOverview } from '../services/overview.js';
 import { discardPayroll, EmployeeInput, markAgiFiled, payrollState, PayrollInput, postPayroll, saveEmployee } from '../services/payroll.js';
 import type { DocumentStore } from '../storage/documents.js';
 import type { ExtractionWorker } from '../extraction/worker.js';
@@ -796,6 +797,13 @@ export function buildApp(deps: AppDeps) {
     if (!a) return;
     await ignoreTaxEntry(db, a.u.name, a.clientId, (req.params as { entryId: string }).entryId);
     return { ok: true };
+  });
+
+  // Månadsöversikten: allt som behöver göras för bolaget, med sista dag.
+  app.get('/clients/:clientId/overview', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    return monthOverview(db, deps.ledgerFor(a.clientId), a.clientId);
   });
 
   // Lön och arbetsgivardeklaration.

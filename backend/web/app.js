@@ -148,6 +148,7 @@ async function route() {
     else if ((r = m(/^#\/k\/([\w-]+)\/lon-utdelning$/))) await viewOwner(r[1]);
     else if ((r = m(/^#\/k\/([\w-]+)\/skattekonto$/))) await viewTaxAccount(r[1]);
     else if ((r = m(/^#\/k\/([\w-]+)\/lon$/))) await viewPayroll(r[1]);
+    else if ((r = m(/^#\/k\/([\w-]+)\/oversikt$/))) await viewOverview(r[1]);
     else await viewQueue();
   } catch (e) {
     if (e.message === 'Inte inloggad') return;
@@ -171,8 +172,8 @@ function shell(content, active = location.hash) {
       ${nl('#/', 'Att göra', open ? h`<b>${open}</b>` : '')}
       <div class="grp">Klienter</div>
       ${S.clients.map((c) => h`
-        ${nl(`#/k/${c.id}/underlag`, c.name, c.open_invoices + c.open_documents ? h`<b>${c.open_invoices + c.open_documents}</b>` : '')}
-        ${active.startsWith(`#/k/${c.id}`) ? h`${nl(`#/k/${c.id}/bank`, h`<span class="mut" style="padding-left:10px">Bank</span>`, c.open_bank ? h`<b>${c.open_bank}</b>` : '')}${nl(`#/k/${c.id}/kundfakturor`, h`<span class="mut" style="padding-left:10px">Kundfakturor</span>`)}${nl(`#/k/${c.id}/moms`, h`<span class="mut" style="padding-left:10px">Moms</span>`)}${nl(`#/k/${c.id}/avstamning`, h`<span class="mut" style="padding-left:10px">Avstämning</span>`)}${nl(`#/k/${c.id}/skattekonto`, h`<span class="mut" style="padding-left:10px">Skattekonto</span>`)}${nl(`#/k/${c.id}/bokslut`, h`<span class="mut" style="padding-left:10px">Bokslut</span>`)}${nl(`#/k/${c.id}/arsredovisning`, h`<span class="mut" style="padding-left:10px">Årsredovisning</span>`)}${nl(`#/k/${c.id}/lon`, h`<span class="mut" style="padding-left:10px">Lön</span>`)}${nl(`#/k/${c.id}/lon-utdelning`, h`<span class="mut" style="padding-left:10px">Lön eller utdelning</span>`)}${nl(`#/k/${c.id}/utfall`, h`<span class="mut" style="padding-left:10px">Utfall</span>`)}${nl(`#/k/${c.id}/leverantorer`, h`<span class="mut" style="padding-left:10px">Leverantörer och regler</span>`)}${nl(`#/k/${c.id}/kunder`, h`<span class="mut" style="padding-left:10px">Kundens användare</span>`)}${nl(`#/k/${c.id}/installningar`, h`<span class="mut" style="padding-left:10px">Inställningar</span>`)}` : ''}`)}
+        ${nl(`#/k/${c.id}/oversikt`, c.name, c.open_invoices + c.open_documents ? h`<b>${c.open_invoices + c.open_documents}</b>` : '')}
+        ${active.startsWith(`#/k/${c.id}`) ? h`${nl(`#/k/${c.id}/oversikt`, h`<span class="mut" style="padding-left:10px">Översikt</span>`)}${nl(`#/k/${c.id}/underlag`, h`<span class="mut" style="padding-left:10px">Underlag</span>`, c.open_invoices + c.open_documents ? h`<b>${c.open_invoices + c.open_documents}</b>` : '')}${nl(`#/k/${c.id}/bank`, h`<span class="mut" style="padding-left:10px">Bank</span>`, c.open_bank ? h`<b>${c.open_bank}</b>` : '')}${nl(`#/k/${c.id}/kundfakturor`, h`<span class="mut" style="padding-left:10px">Kundfakturor</span>`)}${nl(`#/k/${c.id}/moms`, h`<span class="mut" style="padding-left:10px">Moms</span>`)}${nl(`#/k/${c.id}/avstamning`, h`<span class="mut" style="padding-left:10px">Avstämning</span>`)}${nl(`#/k/${c.id}/skattekonto`, h`<span class="mut" style="padding-left:10px">Skattekonto</span>`)}${nl(`#/k/${c.id}/bokslut`, h`<span class="mut" style="padding-left:10px">Bokslut</span>`)}${nl(`#/k/${c.id}/arsredovisning`, h`<span class="mut" style="padding-left:10px">Årsredovisning</span>`)}${nl(`#/k/${c.id}/lon`, h`<span class="mut" style="padding-left:10px">Lön</span>`)}${nl(`#/k/${c.id}/lon-utdelning`, h`<span class="mut" style="padding-left:10px">Lön eller utdelning</span>`)}${nl(`#/k/${c.id}/utfall`, h`<span class="mut" style="padding-left:10px">Utfall</span>`)}${nl(`#/k/${c.id}/leverantorer`, h`<span class="mut" style="padding-left:10px">Leverantörer och regler</span>`)}${nl(`#/k/${c.id}/kunder`, h`<span class="mut" style="padding-left:10px">Kundens användare</span>`)}${nl(`#/k/${c.id}/installningar`, h`<span class="mut" style="padding-left:10px">Inställningar</span>`)}` : ''}`)}
       <div class="who"><span class="who-name">${S.me.name}<br></span><button class="back" data-act="logout">Logga ut</button></div>
     </nav>
     <main id="main" tabindex="-1">${content}</main></div>`);
@@ -1111,6 +1112,41 @@ function balanceCard(x) {
         <tr class="tot"><td>${rest ? 'Skillnad som inte förklaras' : 'Kvar att förklara'}</td><td class="num" style="${rest ? 'color:var(--red)' : ''}">${money(rest)}</td></tr>` : ''}
     </tbody></table>
     ${rest && diff != null ? h`<span class="small mut">Leta efter en bokning på ${x.account} som inte finns i banken, till exempel en betalning bokförd två gånger, eller en bankrad markerad Bokförs inte som saknas i bokföringen.</span>` : ''}</div>`;
+}
+
+/* ---------- Översikt ---------- */
+const AREA = { moms: 'Moms', lon: 'Lön', skattekonto: 'Skattekonto', bank: 'Bank', avstamning: 'Avstämning', kundfakturor: 'Kundfakturor', bokslut: 'Bokslut' };
+const daysTo = (d) => Math.round((Date.parse(d) - Date.parse(new Date().toISOString().slice(0, 10))) / 86_400_000);
+
+async function viewOverview(clientId) {
+  const c = client(clientId);
+  if (!c) throw new Error('Klienten finns inte eller du saknar behörighet');
+  const r = await api('GET', `/clients/${clientId}/overview`);
+  const here = `#/k/${clientId}/oversikt`;
+  const month = new Date(r.today).toLocaleDateString('sv-SE', { month: 'long', year: 'numeric' });
+  const act = r.tasks.filter((t) => t.level !== 'info');
+  const info = r.tasks.filter((t) => t.level === 'info');
+  const dueText = (t) => {
+    if (!t.due) return '';
+    const n = daysTo(t.due);
+    return n < 0 ? `${plural(-n, 'dag', 'dagar')} sen` : n === 0 ? 'i dag' : n === 1 ? 'i morgon' : n <= 31 ? `om ${n} dagar` : longDate(t.due);
+  };
+  const row = (t) => h`<a class="ovrow" href="${t.href}">
+      <span class="ic ${t.level === 'fail' ? 'fail' : t.level === 'info' ? '' : 'warn'}">${t.level === 'info' ? 'i' : '!'}</span>
+      <span class="ovmain"><b>${t.title}</b>${t.detail ? h`<span class="small mut">${t.detail}</span>` : ''}</span>
+      <span class="ovarea small mut">${AREA[t.area]}</span>
+      <span class="ovdue small ${t.due && daysTo(t.due) < 0 ? 'late' : ''}">${t.due ? h`${longDate(t.due)}<br><span class="mut">${dueText(t)}</span>` : ''}</span></a>`;
+  const sub = r.counts.fail ? `${plural(r.counts.fail, 'sak är sen eller fel', 'saker är sena eller fel')}, ${plural(r.counts.todo, 'sak att göra', 'saker att göra')}`
+    : r.counts.todo ? plural(r.counts.todo, 'sak att göra', 'saker att göra') : 'Inget att göra just nu';
+  shell(h`<div class="fadein">
+    <div class="top"><div><h1>${c.name}</h1><div class="sub">Översikt för ${month} · ${sub}</div></div></div>
+    ${r.next ? h`<div class="card stack3" style="margin-bottom:16px"><span class="small mut" style="text-transform:uppercase;letter-spacing:.06em;font-size:11px">Nästa tidsgräns</span>
+      <div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px"><b style="font-size:20px;letter-spacing:-.01em">${r.next.title}</b><span class="nw">${longDate(r.next.due)} · ${dueText(r.next)}</span></div>
+      ${r.next.detail ? h`<span class="small mut">${r.next.detail}</span>` : ''}</div>` : ''}
+    ${act.length ? h`<div class="card ovlist">${act.map(row)}</div>` : h`<div class="card empty">Inget att göra. Moms, lön, skattekonto, bank och bokslut är i fas.</div>`}
+    ${info.length ? h`<div class="sect"><h2>Bra att veta</h2></div><div class="card ovlist">${info.map(row)}</div>` : ''}
+    <p class="small mut" style="margin-top:14px">Tidsgränserna räknas ur bokföringen och bolagets inställningar. Kontrollera dem mot Skatteverket och Bolagsverket.</p>
+  </div>`, here);
 }
 
 /* ---------- Skattekonto ---------- */

@@ -28,6 +28,7 @@ import { annualReport, saveAnnualDraft } from '../services/annual.js';
 import { ownerAdvice, saveOwnerInputs } from '../services/owner.js';
 import { bookTaxEntries, ignoreTaxEntry, importTaxAccount, taxAccountStatus } from '../services/taxaccount.js';
 import { monthOverview } from '../services/overview.js';
+import { defaultClosePeriod, monthCloseStatus } from '../services/monthclose.js';
 import { fortnoxInboxStatus, importFortnoxInbox } from '../services/fortnox-inbox.js';
 import { discardPayroll, EmployeeInput, markAgiFiled, payrollState, PayrollInput, postPayroll, saveEmployee } from '../services/payroll.js';
 import type { DocumentStore } from '../storage/documents.js';
@@ -716,6 +717,27 @@ export function buildApp(deps: AppDeps) {
   });
 
   // Avstämning på Boks kopia av huvudboken, och hämtning av kopian.
+  // Stängning av en månad: vad som är kontrollerat, på vilka data, och vad som återstår. Läser bara.
+  app.get('/clients/:clientId/close/:period', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    const { period } = req.params as { period: string };
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) return reply.code(400).send({ error: 'Perioden anges som ÅÅÅÅ-MM' });
+    return monthCloseStatus(db, a.clientId, period);
+  });
+  // Senast avslutade månaden för varje bolag, till Att göra.
+  app.get('/close-summary', async (req, reply) => {
+    const u = await user(req, reply);
+    if (!u) return;
+    const period = defaultClosePeriod(new Date().toISOString().slice(0, 10));
+    const out = [];
+    for (const clientId of u.clientIds) {
+      const r = await monthCloseStatus(db, clientId, period);
+      out.push({ clientId, period: r.period, label: r.label, ready: r.ready, blocking: r.blocking, toExplain: r.toExplain,
+        findings: r.findings.filter((f) => f.level === 'block' || f.level === 'explain') });
+    }
+    return { period, clients: out };
+  });
   app.get('/clients/:clientId/closing', async (req, reply) => {
     const a = await forClient(req, reply);
     if (!a) return;

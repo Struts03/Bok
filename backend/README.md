@@ -23,7 +23,7 @@ npm start              # API på :3000, tolkning och utkorg var 2:a sekund
 ```
 
 ```bash
-npm test               # 234 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik, moms, avstämning, bokslut, årsredovisning, 3:12, skattekonto, lön, Fortnox inkorg, kalender, K10 och API
+npm test               # 240 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik, moms, avstämning, bokslut, årsredovisning, 3:12, skattekonto, lön, Fortnox inkorg, kalender, K10, månadsstängning och API
 ```
 
 Testerna behöver databasen `bokforing_test` och rollerna `app_owner` (ägare) och `app_user` (appen). Se `test/helpers.ts`.
@@ -152,6 +152,15 @@ Varje bolag har en översikt (klientens namn i menyn) med allt som behöver gör
 
 
 **Påminnelser i kalendern.** Under Översikt skapas en hemlig länk som telefonens eller datorns kalender prenumererar på (`GET /cal/<nyckel>.ics`, iCalendar). Den innehåller momsens deadlines, betalningarna till skattekontot varje månad (med anställda: arbetsgivardeklarationen), årsstämman, årsredovisningen och inkomstdeklaration 2, ett år framåt, plus det på Översikt som har en sista dag. Försenat läggs på dagens datum. Varje händelse har en påminnelse kl 9 några dagar före och på dagen. Kalendern hämtar själv; svaret sparas en halvtimme. Bara nyckelns SHA-256 sparas, en ny länk gör den gamla ogiltig och länken kan stängas av. Google Kalender visar inte påminnelser från en prenumeration.
+## Månadsstängning
+
+Under **Månadsstängning** (och överst i **Att göra**, för den senast avslutade månaden) visar Bok om en månad är redo för stängning. Varje kontroll ger ett utfall med konto, belopp och underlag (verifikationer, bankrader, saldon), och data som saknas eller är för gammal ger aldrig godkänt:
+
+- **Stoppar:** bokföringen är hämtad före månadens slut eller före Boks senaste bokning, bankens saldo den sista dagen saknas eller skiljer från bankkontot utan förklaring, bankrader som inte är avgjorda, Boks bokningar som inte är klara eller där det är osäkert om de finns i Fortnox, fakturor och underlag i månaden som inte är bokförda, verifikationer som inte går jämnt ut och ingående balanser som skiljer från förra årets utgående på konton som stäms av (1930, 1510, 2440, 1630, 2610–2650).
+- **Behöver förklaring eller rättelse:** kvitto som saknas, ingående balanser som skiljer på övriga konton, tillgångar under noll (och leverantörsskulder över noll) med löpande saldo per verifikation, och moms kvar från ingående balans.
+
+En skillnad mellan banken och bankkontot förklaras bara av obokade bankrader och Boks bokningar som inte syns i kopian. Resten stoppar alltid. Sidan läser bara och skriver ingenting till Fortnox. Bankrader som redan är bokförda direkt i Fortnox känns ännu inte igen, och förklaringar sparas inte än; se planen i `BOK-SAMMANFATTNING.md`.
+
 ## Avstämning
 
 Bok håller en egen kopia av huvudboken i Fortnox: räkenskapsåren, kontoplanen med ingående balanser och alla verifikationer för innevarande och två föregående räkenskapsår. Första hämtningen startas med **Hämta bokföringen** under **Avstämning** och tar några minuter, eftersom varje verifikation läses för sig. Sedan hämtas bara nya verifikationer, av sig själv var tolfte timme. Fortnox läses, inget skrivs.

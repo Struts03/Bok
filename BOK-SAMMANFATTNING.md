@@ -2,7 +2,7 @@
 
 Den här filen beskriver systemet Bok: vad det gör, hur det är byggt, vad som är klart, vad som inte är kontrollerat och vad som återstår. Den är skriven för att ges till en annan AI-assistent eller utvecklare som ska förstå projektet utan att läsa koden.
 
-Uppdaterad 9 december 2026.
+Uppdaterad 9 december 2026, efter första steget mot månadsstängning.
 
 ---
 
@@ -19,7 +19,7 @@ Systemet var först tänkt för en redovisningsbyrå med flera klienter, och det
 ## 2. Status i korthet
 
 - Körs i produktion på en egen server (Hetzner, Docker Compose, Postgres), kopplad till ägarens riktiga Fortnox.
-- 234 automatiska tester, alla gröna, alla med syntetisk data.
+- 240 automatiska tester, alla gröna, alla med syntetisk data.
 - Det mesta är provat i en demo med påhittad data. Mot riktig Fortnox-data är hittills främst avstämningen provad.
 - Regler som jag inte har kunnat kontrollera mot Skatteverket, Bolagsverket eller Fortnox är markerade `VERIFIERA` i koden (se avsnitt 9).
 - Bok lämnar inte in något till myndigheter. Moms, arbetsgivardeklaration, årsredovisning, INK2 och K10 lämnas av ägaren själv, med Boks siffror.
@@ -72,8 +72,9 @@ Systemet var först tänkt för en redovisningsbyrå med flera klienter, och det
 
 Menyn är grupperad efter när arbetet görs:
 
-- **Att göra** – allt som behöver en människa, över alla bolag.
-- **Översikt** – det som ska göras för bolaget, sena saker först, med sista dag.
+- **Att göra** – stängningen av senast avslutade månad (det som stoppar och det som behöver förklaras), fakturor och underlag att granska och bankrader att avgöra, över alla bolag. Moms, lön, skattekonto och bokslut syns ännu bara under Översikt.
+- **Översikt** – det som ska göras för bolaget, sena saker först, med sista dag. Räknas om varje gång och gäller "i dag", inte en viss månad.
+- **Månadsstängning** – om en månad är redo för stängning, med underlag för varje kontroll.
 - **Löpande:** Underlag, Bank, Kundfakturor, Lön
 - **Skatt och moms:** Moms, Skattekonto
 - **Året:** Avstämning, Bokslut, Årsredovisning
@@ -171,6 +172,11 @@ Skatteverket har inget öppet API, så transaktionerna klistras in från e-tjän
 
 ---
 
+### 5.14 Månadsstängning (första steget)
+En ren funktion (`src/domain/monthclose.ts`) avgör om en månad är redo för stängning. Varje kontroll har en fast nyckel, konto, belopp och underlag, och utfallen är *stoppar*, *behöver förklaring*, *godkänd* eller *information*. Data som saknas eller är för gammal ger aldrig godkänt. Kontrollerna i dag: kopians aktualitet, bankens saldo mot 1930 på månadens sista dag, obokade bankrader, kvitton som saknas, Boks bokningar som inte är klara, obokade underlag, verifikationer i balans, ingående balanser mot förra årets utgående per konto, tillgångar under noll och moms från ingående balans. Sidan läser bara.
+
+Kvar enligt planen: bankrader som redan är bokförda i Fortnox ska kännas igen, en facitkörning mot en bokförd månad utan skrivningar, skrivspärr där varje skrivning till Fortnox godkänns, förklaringar och uppgifter som sparas, öppnas igen och mäts, och reskontror och skattekonto per månad.
+
 ## 6. Säkerhet
 
 - Inloggning med e-post och lösenord (scrypt), sessionskaka i 12 timmar, max fem felförsök per kvart.
@@ -191,10 +197,18 @@ Bokföring (verifikationer, kontoplan, räkenskapsår), leverantörsfakturor och
 När avstämningen kördes mot det riktiga bolaget hittades:
 - De ingående balanserna för 2026 stämmer inte med 2025 års utgående saldon (22 konton skiljer, flera tillgångar har ingående saldo 0). Troligen skapades de ingående balanserna innan bokföringen för 2025 var klar. Rättas i Fortnox genom att uppdatera de ingående balanserna från föregående år.
 - Gammal moms ligger kvar från ingående balans och har inte förts till 2650.
-- Ett tillgångskonto (1938) är negativt.
+- Ett tillgångskonto (1938) är negativt. Det hittas nu av kontrollen för tillgångar under noll i månadsstängningen.
 - Det är oklart om årsredovisningen för 2025 är inskickad.
 
 ---
+
+### Kända svagheter i skrivningarna till Fortnox
+- Betalningar och inbetalningar på fakturor känns igen i Fortnox på faktura, belopp och exakt datum, inte på Boks id. En betalning som Fortnox egen bankkoppling registrerat med ett annat datum känns inte igen och kan registreras igen.
+- Efter en timeout söker utkorgen två gånger och skickar sedan igen av sig själv.
+- Det finns inget läge där varje skrivning måste godkännas. Skuggläge (gräns 0) stoppar bara fakturor, inte automatiska bankmatchningar.
+- Bankrader jämförs inte med verifikationer som redan finns på 1930, så rader som bokförts direkt i Fortnox blir "att avgöra".
+
+Det åtgärdas i steg 2 och 3 av planen innan piloten skriver något.
 
 ## 9. Inte kontrollerat (`VERIFIERA` i koden)
 

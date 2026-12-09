@@ -118,7 +118,8 @@ window.addEventListener('hashchange', route);
 const client = (id) => S.clients.find((c) => c.id === id);
 
 async function route() {
-  const hash = location.hash || '#/';
+  // En andra # pekar ut en rad på sidan (t.ex. en kontroll i stängningen) och ingår inte i routen.
+  const hash = (location.hash || '#/').replace(/(#[^#]*)#.*$/, '$1');
   clearTimeout(S.timer);
   S.view = null;
   if (hash === '#/logga-in') return renderLogin();
@@ -143,6 +144,7 @@ async function route() {
     else if ((r = m(/^#\/k\/([\w-]+)\/moms(?:\/(\d{4}-\d{2}-\d{2}))?$/))) await viewVat(r[1], r[2]);
     else if ((r = m(/^#\/k\/([\w-]+)\/kundfakturor$/))) await viewReceivables(r[1]);
     else if ((r = m(/^#\/k\/([\w-]+)\/avstamning$/))) await viewClosing(r[1]);
+    else if ((r = m(/^#\/k\/([\w-]+)\/stangning(?:\/(\d{4}-\d{2}))?$/))) await viewMonthClose(r[1], r[2]);
     else if ((r = m(/^#\/k\/([\w-]+)\/bokslut(?:\/(\d{4}))?$/))) await viewYearEnd(r[1], r[2]);
     else if ((r = m(/^#\/k\/([\w-]+)\/arsredovisning(?:\/(\d{4}))?$/))) await viewAnnual(r[1], r[2]);
     else if ((r = m(/^#\/k\/([\w-]+)\/lon-utdelning$/))) await viewOwner(r[1]);
@@ -187,6 +189,7 @@ function clientMenu(c, nl, showName) {
   return h`<div class="cmenu">
     ${showName ? h`<div class="cname">${c.name}</div>` : ''}
     ${nl(k('oversikt'), 'Översikt')}
+    ${nl(k('stangning'), 'Månadsstängning')}
     ${g('Löpande', h`${nl(k('underlag'), 'Underlag', docs ? h`<b>${docs}</b>` : '')}${nl(k('bank'), 'Bank', c.open_bank ? h`<b>${c.open_bank}</b>` : '')}${nl(k('kundfakturor'), 'Kundfakturor')}${nl(k('lon'), 'Lön')}`)}
     ${g('Skatt och moms', h`${nl(k('moms'), 'Moms')}${nl(k('skattekonto'), 'Skattekonto')}`)}
     ${g('Året', h`${nl(k('avstamning'), 'Avstämning')}${nl(k('bokslut'), 'Bokslut')}${nl(k('arsredovisning'), 'Årsredovisning')}`)}
@@ -218,7 +221,7 @@ function renderLogin() {
 
 /* ---------- Att göra ---------- */
 async function viewQueue() {
-  const [q, ov] = await Promise.all([api('GET', '/queue'), api('GET', '/overview')]);
+  const [q, ov, cs] = await Promise.all([api('GET', '/queue'), api('GET', '/overview'), api('GET', '/close-summary').catch(() => null)]);
   const items = q.items;
   const autoPct = ov.invoices ? Math.round((ov.auto / ov.invoices) * 100) : 0;
   const n = items.length + q.documents.length;
@@ -231,6 +234,7 @@ async function viewQueue() {
       <div class="card kpi"><div class="n">${ov.booked}</div><div class="l">Bokförda</div><div class="c">${krShort.format(ov.booked_ore / 100)} kr</div></div>
       <div class="card kpi"><div class="n">${ov.open}</div><div class="l">Väntar på granskning</div><div class="c">${ov.blocked ? `varav ${ov.blocked} blockerade` : 'inga blockerade'}</div></div>
     </div>
+    ${cs ? closeSummary(cs) : ''}
     ${items.length ? h`<div class="card scroll" style="padding:4px 8px"><table class="stack" id="qt">
       <thead><tr><th>Leverantör</th><th class="hideM">Klient</th><th>Faktura</th><th class="num">Belopp</th><th>Varför</th><th>Status</th></tr></thead>
       <tbody>${items.map((x, i) => h`<tr class="row ${i === S.sel ? 'sel' : ''}" data-i="${i}" data-href="#/k/${x.client_id}/f/${x.id}">
@@ -260,6 +264,52 @@ async function viewQueue() {
     } else if (e.key === 'Enter') go(rows[S.sel]?.dataset.href);
   } };
   if (S.sel >= items.length) S.sel = 0;
+}
+
+/** Månadens stängning överst i Att göra: det som stoppar, med länk dit det görs. */
+function closeSummary(cs) {
+  return h`${cs.clients.map((c) => {
+    const cl = client(c.clientId);
+    const here = `#/k/${c.clientId}/stangning/${c.period}`;
+    const top = c.findings.slice(0, 6);
+    return h`<div class="sect"><h2>Stängning ${c.label}${S.clients.length > 1 ? ` · ${cl?.name ?? ''}` : ''}</h2><a class="small" href="${here}">Visa alla kontroller →</a></div>
+      <div class="card stack3">${c.ready ? h`<b>Redo för stängning</b><span class="small mut">Alla kontroller har gått igenom.</span>`
+        : h`<b>${[c.blocking ? plural(c.blocking, 'sak stoppar', 'saker stoppar') : '', c.toExplain ? plural(c.toExplain, 'behöver en förklaring', 'behöver förklaringar') : ''].filter(Boolean).join(', ')}</b>
+        <ul class="chk">${top.map((f) => h`<li><span class="ic ${f.level === 'block' ? 'fail' : 'warn'}">!</span><span><a href="${findingHref(c.clientId, c.period, f)}">${f.title}</a>${f.action ? h`<div class="small mut">${f.action}</div>` : ''}</span></li>`)}</ul>
+        ${c.findings.length > top.length ? h`<a class="small" href="${here}">${plural(c.findings.length - top.length, 'sak till', 'saker till')} →</a>` : ''}`}</div>`;
+  })}`;
+}
+const findingHref = (clientId, period, f) => f.view === 'avstamning' || f.view === 'moms' ? `#/k/${clientId}/stangning/${period}#${encodeURIComponent(f.key)}` : `#/k/${clientId}/${f.view}`;
+
+/* ---------- Månadsstängning ---------- */
+const EVK = { voucher: 'Verifikation', bank: 'Bankrad', invoice: 'Underlag', document: 'Underlag', intent: 'Bokning', account: 'Saldo', balance: 'Kontoutdrag', sync: 'Hämtning' };
+const shiftMonth = (p, n) => { const d = new Date(`${p}-01T00:00:00Z`); d.setUTCMonth(d.getUTCMonth() + n); return d.toISOString().slice(0, 7); };
+async function viewMonthClose(clientId, period) {
+  const c = client(clientId);
+  if (!c) throw new Error('Klienten finns inte eller du saknar behörighet');
+  period ||= shiftMonth(new Date().toISOString().slice(0, 7), -1);
+  const r = await api('GET', `/clients/${clientId}/close/${period}`);
+  const here = `#/k/${clientId}/stangning/${period}`;
+  const by = (lv) => r.findings.filter((f) => f.level === lv);
+  const item = (f) => h`<li id="${f.key}"><span class="ic ${f.level === 'block' ? 'fail' : f.level === 'explain' ? 'warn' : f.level === 'ok' ? 'ok' : ''}">${f.level === 'ok' ? '✓' : f.level === 'info' ? 'i' : '!'}</span><span style="min-width:0;flex:1">
+      <b style="font-weight:500">${f.title}</b>${f.detail ? h`<div class="small mut">${f.detail}</div>` : ''}${f.action ? h`<div class="small">${f.action} ${f.view !== 'avstamning' && f.view !== 'moms' ? h`<a href="#/k/${clientId}/${f.view}">Öppna →</a>` : ''}</div>` : ''}
+      ${f.evidence.length ? h`<details class="small" style="margin-top:4px"><summary class="mut">Underlag (${f.evidence.length})</summary>
+        <table class="stack" style="margin-top:4px"><tbody>${f.evidence.map((e) => h`<tr><td data-l="Typ" class="mut nw">${EVK[e.kind] || e.kind}</td><td data-l="Datum" class="nw">${e.date || ''}</td><td data-l="Ref" class="nw">${e.kind === 'voucher' || e.kind === 'account' ? e.ref : ''}</td><td data-l="Text">${e.text || ''}</td>
+          <td data-l="Belopp" class="num">${e.amountOre != null ? wholeKr(e.amountOre) : ''}</td><td data-l="Saldo" class="num mut">${e.balanceOre != null ? wholeKr(e.balanceOre) : ''}</td></tr>`)}</tbody></table></details>` : ''}
+    </span></li>`;
+  const block = by('block'), explain = by('explain'), done = [...by('ok'), ...by('info')];
+  shell(h`<div class="fadein">
+    <div class="top"><div><h1>Stängning ${r.label}</h1><div class="sub">${c.name} · ${r.from} – ${r.to} · kontrollerat ${when(r.checkedAt)}${r.lastSync ? ` · bokföringen hämtad ${when(r.lastSync)}` : ''}</div></div>
+      <div class="tools"><a class="btn" href="#/k/${clientId}/stangning/${shiftMonth(period, -1)}">←</a><a class="btn" href="#/k/${clientId}/stangning/${shiftMonth(period, 1)}">→</a><button class="btn" data-act="rerun">Kör kontrollerna</button></div></div>
+    <div class="card stack3"><b>${r.ready ? 'Redo för stängning' : [block.length ? plural(block.length, 'sak stoppar stängningen', 'saker stoppar stängningen') : '', explain.length ? plural(explain.length, 'behöver en förklaring', 'behöver förklaringar') : ''].filter(Boolean).join(' och ')}</b>
+      <span class="small mut">Kontrollerna bygger på Boks kopia av bokföringen i Fortnox, inlästa kontoutdrag och Boks egna underlag och bokningar. Inget skrivs till Fortnox här.${explain.length ? ' Förklaringar kan sparas när uppgifterna börjar sparas mellan körningarna.' : ''}</span></div>
+    ${block.length ? h`<div class="sect"><h2>Att åtgärda</h2></div><div class="card"><ul class="chk">${block.map(item)}</ul></div>` : ''}
+    ${explain.length ? h`<div class="sect"><h2>Att förklara eller rätta</h2></div><div class="card"><ul class="chk">${explain.map(item)}</ul></div>` : ''}
+    <div class="sect"><h2>Kontrollerat</h2></div><div class="card"><ul class="chk">${done.map(item)}</ul></div>
+  </div>`, here);
+  $('[data-act=rerun]').onclick = () => viewMonthClose(clientId, period).catch(fail);
+  const target = decodeURIComponent(location.hash.split('#')[2] || '');
+  if (target) document.getElementById(target)?.scrollIntoView({ block: 'center' });
 }
 
 /* ---------- PDF med markeringar ---------- */

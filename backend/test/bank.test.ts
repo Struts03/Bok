@@ -472,10 +472,12 @@ describe('bankens saldo mot bokföringen', () => {
     const r = await importStatement(db, ERIK, IDS.alfa, { filename: 'dec.csv', bytes: Buffer.from(SWEDBANK) }, { today: '2026-12-08' });
     expect(r.balances).toBe(4);
     const c = await withClients(db, [IDS.alfa], (tx) => bankBalanceCheck(tx, 1930));
-    // Banken 52 100 kr, bokföringen 60 000 − 249 = 59 751 kr. Tre bankrader (−10 474 kr) är inte bokförda; Clas Ohlson är bokförd men raden öppen.
+    // Banken 52 100 kr, bokföringen 60 000 − 249 = 59 751 kr. Tre bankrader (−10 474 kr) är inte bokförda.
+    // Clas Ohlson är redan bokförd i Fortnox (A1) och paras med verifikationen, så den räknas inte som obokad.
     expect(c).toMatchObject({ date: '2026-12-08', bankOre: 5_210_000, ledgerOre: 5_975_100, differenceOre: -765_100 });
-    expect(c!.unbooked.ore + c!.notInCopy.ore).toBe(-1_072_300 + 0);
-    expect(c!.unexplainedOre).toBe(-765_100 + 1_072_300);
+    expect(c!.unbooked.ore + c!.notInCopy.ore).toBe(-1_047_400);
+    expect(c!.unexplainedOre).toBe(-765_100 + 1_047_400);
+    expect((await owner.query("SELECT status, ledger_voucher FROM bank_transactions WHERE text = 'CLAS OHLSON 204'")).rows[0]).toEqual({ status: 'in_ledger', ledger_voucher: 'A1' });
     expect(bankCheck(c, '2026-12-09').level).toBe('fail');
   });
 });

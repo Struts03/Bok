@@ -36,17 +36,22 @@ export async function loadMonthCloseInput(tx: Tx, clientId: string, period: stri
   // Banken: senaste saldot till och med månadens slut, och hur långt kontoutdragen når.
   const bal = (await tx.query(
     `SELECT to_char(balance_date,'YYYY-MM-DD') AS d, balance_ore FROM bank_balances WHERE card_id IS NULL AND balance_date <= $1 ORDER BY balance_date DESC, created_at DESC LIMIT 1`, [p.to])).rows[0];
-  const lastLine = (await tx.query(
-    `SELECT to_char(max(booking_date),'YYYY-MM-DD') AS d FROM bank_transactions WHERE card_id IS NULL`)).rows[0].d as string | null;
-  // Ett kontoutdrag som lästes in efter månadens slut och har rader i månaden antas täcka månaden ut.
-  // Antagandet visas som underlag tills kontoutdragets period sparas.
+  const opening = (await tx.query(
+    `SELECT to_char(balance_date,'YYYY-MM-DD') AS d, balance_ore FROM bank_balances WHERE card_id IS NULL AND balance_date < $1 ORDER BY balance_date DESC, created_at DESC LIMIT 1`, [p.from])).rows[0];
+  const linesBetween = opening && bal ? Number((await tx.query(
+    `SELECT coalesce(sum(amount_ore),0)::bigint AS s FROM bank_transactions WHERE card_id IS NULL AND booking_date > $1 AND booking_date <= $2`, [opening.d, bal.d])).rows[0].s) : 0;
+  // Hur långt kontoutdragen når: utdragets period, eller rader efter månaden. Annars antas ett utdrag som
+  // lästes in efter månadens slut och har rader i månaden täcka den ut, och det visas som antagande.
+  const reach = (await tx.query(
+    `SELECT to_char(greatest((SELECT max(period_to) FROM bank_imports WHERE card_id IS NULL), (SELECT max(booking_date) FROM bank_transactions WHERE card_id IS NULL)),'YYYY-MM-DD') AS d`)).rows[0].d as string | null;
   const lateImport = (await tx.query(
     `SELECT to_char(i.created_at,'YYYY-MM-DD') AS d, i.filename FROM bank_imports i
      WHERE i.card_id IS NULL AND i.created_at::date > $2 AND EXISTS (SELECT 1 FROM bank_transactions b WHERE b.import_id = i.id AND b.booking_date BETWEEN $1 AND $2)
      ORDER BY i.created_at DESC LIMIT 1`, [p.from, p.to])).rows[0];
-  let coveredThrough = lastLine;
+  let coveredThrough = reach;
   let coverageNote: string | undefined;
-  if ((!lastLine || lastLine < p.to) && lateImport) {
+  const coverageProven = !!reach && reach >= p.to;
+  if (!coverageProven && lateImport) {
     coveredThrough = p.to;
     coverageNote = `${lateImport.filename}, inläst ${lateImport.d}, antas täcka hela månaden`;
   }
@@ -77,7 +82,8 @@ export async function loadMonthCloseInput(tx: Tx, clientId: string, period: stri
     lastSync: lastSync ? lastSync.toISOString() : null,
     lastBokWrite: lastBokWrite ? lastBokWrite.toISOString() : null,
     bankAccount: client.bank_account,
-    bank: { balance: bal ? { date: bal.d, ore: Number(bal.balance_ore) } : null, coveredThrough, coverageNote, rows: bankRows },
+    bank: { balance: bal ? { date: bal.d, ore: Number(bal.balance_ore) } : null, opening: opening ? { date: opening.d, ore: Number(opening.balance_ore) } : null,
+      linesBetweenOre: linesBetween, coveredThrough, coverageProven, coverageNote, rows: bankRows },
     invoices, documents, intents,
   };
 }

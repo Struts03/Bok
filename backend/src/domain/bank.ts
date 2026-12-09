@@ -28,6 +28,10 @@ export interface ParsedStatement {
   skipped: Array<{ row: number; reason: string }>;
   /** Saldo vid dagens slut enligt banken, för de dagar utdraget visar det. */
   balances: DayBalance[];
+  /** Perioden utdraget gäller, om banken anger den (camt FrToDt, eller "Period …" över rubrikraden i CSV). */
+  period?: { from: string; to: string };
+  /** Saldot vid slutet av dagen före utdragets första dag, om det går att räkna fram. */
+  opening?: DayBalance;
 }
 
 export interface DayBalance { date: string; balanceOre: number }
@@ -37,6 +41,37 @@ export interface DayBalance { date: string; balanceOre: number }
  * nyast först; ordningen avgörs av att saldot efter en rad är saldot före plus beloppet.
  * Går ordningen inte att avgöra, eller går saldona inte ihop, används inga saldon.
  */
+const ISO = /^\d{4}-\d{2}-\d{2}$/;
+export const dayBefore = (d: string) => new Date(Date.parse(`${d}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+
+/** Raderna i datumordning, äldst först, enligt saldokolumnen. null om ordningen inte går att avgöra. */
+function orderedByBalance(lines: BankLine[]): BankLine[] | null {
+  if (!lines.length || lines.some((l) => l.balanceOre == null)) return null;
+  let asc = 0, desc = 0;
+  for (let k = 1; k < lines.length; k++) {
+    const a = lines[k - 1]!, b = lines[k]!;
+    if (a.balanceOre! + b.amountOre === b.balanceOre) asc++;
+    if (b.balanceOre! + a.amountOre === a.balanceOre) desc++;
+  }
+  const n = lines.length - 1;
+  let ordered: BankLine[];
+  if (n === 0) ordered = lines;
+  else if (asc === n && desc < n) ordered = lines;
+  else if (desc === n && asc < n) ordered = [...lines].reverse();
+  else return null;
+  for (let k = 1; k < ordered.length; k++) if (ordered[k]!.date < ordered[k - 1]!.date) return null;
+  return ordered;
+}
+
+/** Saldot före utdragets första rad: första radens saldo minus dess belopp, vid slutet av dagen före. */
+export function openingFromLines(lines: BankLine[], period?: { from: string }): DayBalance | undefined {
+  const o = orderedByBalance(lines);
+  if (!o) return undefined;
+  const first = o[0]!;
+  const date = dayBefore(period && period.from <= first.date ? period.from : first.date);
+  return { date, balanceOre: first.balanceOre! - first.amountOre };
+}
+
 export function dayEndBalances(lines: BankLine[]): DayBalance[] {
   const withBal = lines.filter((l) => l.balanceOre != null);
   if (withBal.length !== lines.length || !lines.length) return [];
@@ -56,6 +91,52 @@ export function dayEndBalances(lines: BankLine[]): DayBalance[] {
   const out = new Map<string, number>();
   for (const l of ordered) out.set(l.date, l.balanceOre!);
   return [...out].map(([date, balanceOre]) => ({ date, balanceOre }));
+}
+
+/* ---------- Bankrader mot huvudboken ---------- */
+
+/** En verifikations belopp på bankkontot (debet positivt), ur Boks kopia av bokföringen. */
+export interface LedgerBankEntry { voucher: string; date: string; amountOre: number }
+export interface LineToPair { id: string; date: string; amountOre: number; /** Rader som redan är avgjorda paras först. */ resolved: boolean; voucher?: string | null }
+
+/** Så många dagar kan bokföringsdatum skilja från bankens bokföringsdag. */
+export const LEDGER_MATCH_DAYS = 3;
+
+/**
+ * Parar bankrader med verifikationer på bankkontot: samma belopp, högst tre dagars skillnad, en till en.
+ * Rader som redan är avgjorda (bokförda av Bok, kopplade eller redan parade) tar sina verifikationer
+ * först, så att en öppen rad hellre förblir öppen än tar någon annans verifikation.
+ */
+export function matchLedgerRows(lines: LineToPair[], entries: LedgerBankEntry[]): Map<string, LedgerBankEntry> {
+  const out = new Map<string, LedgerBankEntry>();
+  const used = new Set<string>();
+  for (const l of lines) {
+    if (!l.voucher) continue;
+    const e = entries.find((x) => x.voucher === l.voucher);
+    if (e) { used.add(e.voucher); out.set(l.id, e); }
+  }
+  const order = [...lines].filter((l) => !l.voucher).sort((a, b) => Number(b.resolved) - Number(a.resolved) || a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+  for (const l of order) {
+    const best = entries
+      .filter((e) => !used.has(e.voucher) && e.amountOre === l.amountOre && Math.abs(daysBetween(l.date, e.date)) <= LEDGER_MATCH_DAYS)
+      .sort((a, b) => Math.abs(daysBetween(l.date, a.date)) - Math.abs(daysBetween(l.date, b.date)) || a.voucher.localeCompare(b.voucher))[0];
+    if (!best) continue;
+    used.add(best.voucher);
+    out.set(l.id, best);
+  }
+  return out;
+}
+
+/** Verifikationernas nettobelopp på ett konto. En verifikation med flera rader på kontot blir ett belopp. */
+export function ledgerBankEntries(rows: Array<{ voucher: string; date: string; account: number; debitOre: number; creditOre: number }>, account: number): LedgerBankEntry[] {
+  const m = new Map<string, LedgerBankEntry>();
+  for (const r of rows) {
+    if (r.account !== account) continue;
+    const e = m.get(r.voucher) ?? { voucher: r.voucher, date: r.date, amountOre: 0 };
+    e.amountOre += r.debitOre - r.creditOre;
+    m.set(r.voucher, e);
+  }
+  return [...m.values()].filter((e) => e.amountOre !== 0);
 }
 
 /* ---------- Inläsning ---------- */
@@ -118,7 +199,21 @@ export function parseCamt053(xml: string): ParsedStatement {
     if (ore === null || !date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
     balances.push({ date, balanceOre: (tag(b, 'CdtDbtInd') === 'DBIT' ? -1 : 1) * ore });
   }
-  return { format: 'camt053', lines, skipped, balances };
+  const fr = tag(tag(xml, 'FrToDt') ?? '', 'FrDtTm')?.slice(0, 10) ?? tag(tag(xml, 'FrToDt') ?? '', 'FrDt');
+  const to = tag(tag(xml, 'FrToDt') ?? '', 'ToDtTm')?.slice(0, 10) ?? tag(tag(xml, 'FrToDt') ?? '', 'ToDt');
+  const period = fr && to && ISO.test(fr) && ISO.test(to) ? { from: fr, to } : undefined;
+  // Ingående saldo (OPBD eller PRCD) gäller vid dagens början, alltså slutet av dagen före.
+  let opening: DayBalance | undefined;
+  for (const b of tags(xml, 'Bal')) {
+    const code = tag(tag(b, 'Tp') ?? '', 'Cd');
+    if (code !== 'OPBD' && code !== 'PRCD') continue;
+    const amt = b.match(/<(?:\w+:)?Amt[^>]*Ccy="SEK"[^>]*>([^<]+)</);
+    const ore = amt ? toOre(amt[1]!) : null;
+    const date = b.match(/<(?:\w+:)?Dt>\s*(?:<(?:\w+:)?(?:Dt|DtTm)>)?\s*(\d{4}-\d{2}-\d{2})/)?.[1];
+    if (ore === null || !date) continue;
+    opening = { date: code === 'OPBD' ? dayBefore(date) : date, balanceOre: (tag(b, 'CdtDbtInd') === 'DBIT' ? -1 : 1) * ore };
+  }
+  return { format: 'camt053', lines, skipped, balances, period, opening };
 }
 
 const DATE_COLS = ['bokföringsdag', 'bokföringsdatum', 'bokförd', 'bokföringsdatum', 'datum', 'transaktionsdag', 'transaktionsdatum', 'reskontradatum'];
@@ -163,7 +258,10 @@ export function parseCsv(text: string): ParsedStatement {
     const bal = bi >= 0 && r[bi] ? toOre(r[bi]!) : null;
     lines.push({ date, amountOre: ore, text: (ti >= 0 ? r[ti] : '') || '(ingen text)', reference: ri >= 0 && r[ri] ? r[ri] : undefined, ...(bal !== null ? { balanceOre: bal } : {}) });
   });
-  return { format: 'csv', lines, skipped, balances: dayEndBalances(lines) };
+  // Swedbank m.fl. skriver perioden på en rad ovanför rubrikraden: "Period 2026-12-01 – 2026-12-31".
+  const pm = text.slice(0, 2000).match(/Period\s+(\d{4}-\d{2}-\d{2})\s*[–-]\s*(\d{4}-\d{2}-\d{2})/);
+  const period = pm ? { from: pm[1]!, to: pm[2]! } : undefined;
+  return { format: 'csv', lines, skipped, balances: dayEndBalances(lines), period, opening: openingFromLines(lines, period) };
 }
 
 function splitRow(line: string, d: string): string[] {

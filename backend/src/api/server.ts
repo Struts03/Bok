@@ -28,6 +28,7 @@ import { annualReport, saveAnnualDraft } from '../services/annual.js';
 import { ownerAdvice, saveOwnerInputs } from '../services/owner.js';
 import { bookTaxEntries, ignoreTaxEntry, importTaxAccount, taxAccountStatus } from '../services/taxaccount.js';
 import { monthOverview } from '../services/overview.js';
+import { closeDryRun } from '../services/closedryrun.js';
 import { defaultClosePeriod, monthCloseStatus } from '../services/monthclose.js';
 import { fortnoxInboxStatus, importFortnoxInbox } from '../services/fortnox-inbox.js';
 import { discardPayroll, EmployeeInput, markAgiFiled, payrollState, PayrollInput, postPayroll, saveEmployee } from '../services/payroll.js';
@@ -724,6 +725,17 @@ export function buildApp(deps: AppDeps) {
     const { period } = req.params as { period: string };
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) return reply.code(400).send({ error: 'Perioden anges som ÅÅÅÅ-MM' });
     return monthCloseStatus(db, a.clientId, period);
+  });
+  // Facitkörning: ett kontoutdrag för en redan bokförd månad jämförs med Fortnox. Skriver ingenting.
+  app.post('/clients/:clientId/close-dry-run', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    const b = z.object({ period: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/), filename: z.string().min(1).max(255), contentBase64: z.string().min(1) }).parse(req.body);
+    const bytes = Buffer.from(b.contentBase64, 'base64');
+    if (bytes.length > 10 * 1024 * 1024) throw new NotAllowedError('Kontoutdraget är större än 10 MB');
+    const r = await closeDryRun(db, a.clientId, b.period, bytes);
+    if (!r) return reply.code(404).send({ error: 'Bolaget finns inte' });
+    return r;
   });
   // Senast avslutade månaden för varje bolag, till Att göra.
   app.get('/close-summary', async (req, reply) => {

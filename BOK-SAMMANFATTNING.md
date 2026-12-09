@@ -172,10 +172,12 @@ Skatteverket har inget öppet API, så transaktionerna klistras in från e-tjän
 
 ---
 
-### 5.14 Månadsstängning (första steget)
+### 5.14 Månadsstängning (steg 1 och 2)
 En ren funktion (`src/domain/monthclose.ts`) avgör om en månad är redo för stängning. Varje kontroll har en fast nyckel, konto, belopp och underlag, och utfallen är *stoppar*, *behöver förklaring*, *godkänd* eller *information*. Data som saknas eller är för gammal ger aldrig godkänt. Kontrollerna i dag: kopians aktualitet, bankens saldo mot 1930 på månadens sista dag, obokade bankrader, kvitton som saknas, Boks bokningar som inte är klara, obokade underlag, verifikationer i balans, ingående balanser mot förra årets utgående per konto, tillgångar under noll och moms från ingående balans. Sidan läser bara.
 
-Kvar enligt planen: bankrader som redan är bokförda i Fortnox ska kännas igen, en facitkörning mot en bokförd månad utan skrivningar, skrivspärr där varje skrivning till Fortnox godkänns, förklaringar och uppgifter som sparas, öppnas igen och mäts, och reskontror och skattekonto per månad.
+Steg 2 är klart: bankrader som redan är bokförda i Fortnox paras med verifikationerna på bankkontot (samma belopp, högst 3 dagar isär) och får statusen *Bokförd i Fortnox* i stället för att bli frågor eller nya bokningar. Kontoutdragets täckning kontrolleras (period, saldo före den 1:a och på sista dagen, rader som går ihop mellan saldona). En facitkörning på stängningssidan jämför ett kontoutdrag för en bokförd månad med Fortnox, rad för rad, i en skrivskyddad transaktion (`src/services/closedryrun.ts`, `src/domain/dryrun.ts`).
+
+Kvar enligt planen: skrivspärr där varje skrivning till Fortnox godkänns, förklaringar och uppgifter som sparas, öppnas igen och mäts, och reskontror och skattekonto per månad.
 
 ## 6. Säkerhet
 

@@ -99,7 +99,7 @@ const CHANNEL = { upload: 'Uppladdat', photo: 'Foto', email: 'E-post', peppol: '
 const KIND = { invoice: 'Faktura', credit_note: 'Kreditfaktura', receipt: 'Kvitto', customer_invoice: 'Kundfaktura' };
 const BSTATUS = {
   unmatched: ['Väntar på kvitto', 'mut'], matched: ['Kopplad till kvitto', 'ok'], planned: ['Bokförs', 'ok'], booked: ['Bokförd', 'ok'],
-  awaiting_customer: ['Frågat kunden', 'review'], awaiting_review: ['Granska', 'review'], ignored: ['Bokförs inte', 'mut'],
+  awaiting_customer: ['Frågat kunden', 'review'], awaiting_review: ['Granska', 'review'], ignored: ['Bokförs inte', 'mut'], in_ledger: ['Bokförd i Fortnox', 'ok'],
 };
 const VAT_OPTS = [['25', '25 %'], ['12', '12 %'], ['6', '6 %'], ['0', 'Ingen moms']];
 const MODE = { shadow: 'Skugga', suggest: 'Föreslår', auto: 'Automatisk', paused: 'Pausad' };
@@ -306,10 +306,40 @@ async function viewMonthClose(clientId, period) {
     ${block.length ? h`<div class="sect"><h2>Att åtgärda</h2></div><div class="card"><ul class="chk">${block.map(item)}</ul></div>` : ''}
     ${explain.length ? h`<div class="sect"><h2>Att förklara eller rätta</h2></div><div class="card"><ul class="chk">${explain.map(item)}</ul></div>` : ''}
     <div class="sect"><h2>Kontrollerat</h2></div><div class="card"><ul class="chk">${done.map(item)}</ul></div>
+    <div class="sect"><h2>Facitkörning</h2></div>
+    <div class="card stack3"><span class="small mut">Välj kontoutdraget för ${r.label}, för en månad som redan är bokförd i Fortnox. Bok visar per bankrad vad den hade gjort och vad som faktiskt står i Fortnox, och kör kontrollerna med utdraget. Utdraget läses inte in och inget skrivs, varken i Bok eller i Fortnox.</span>
+      <div><label class="btn">Välj kontoutdrag<input type="file" accept=".csv,.txt,.xml" data-act="dry" hidden></label></div><div id="dry"></div></div>
   </div>`, here);
   $('[data-act=rerun]').onclick = () => viewMonthClose(clientId, period).catch(fail);
+  $('[data-act=dry]').onchange = async (ev) => {
+    const f = ev.target.files[0];
+    if (!f) return;
+    const out = $('#dry');
+    out.innerHTML = '<span class="spin"></span>';
+    try {
+      const d = await api('POST', `/clients/${clientId}/close-dry-run`, { period, filename: f.name, contentBase64: await readB64(f) });
+      out.innerHTML = val(dryReport(d));
+    } catch (e) { out.innerHTML = val(h`<p class="small" style="color:var(--red)">${e.message}</p>`); }
+  };
   const target = decodeURIComponent(location.hash.split('#')[2] || '');
   if (target) document.getElementById(target)?.scrollIntoView({ block: 'center' });
+}
+
+const DRY = { same: ['Samma konto', 'ok'], different: ['Annat konto', 'block'], review: ['Hade frågat dig', 'review'], missing_in_ledger: ['Saknas i Fortnox', 'block'] };
+function dryReport(d) {
+  const c = d.counts, rv = d.review;
+  const acc = (a) => (a && a.length ? a.join(', ') : '–');
+  return h`<div class="stack3">
+    <div class="small"><b>${c.lines} bankrader i ${d.label}</b>: ${c.same} på samma konto som i Fortnox, ${c.different} på annat konto, ${c.review} där Bok hade frågat dig, ${c.missingInLedger} som saknas i Fortnox. ${c.missingInBank} bokningar på ${d.bankAccount} saknas i kontoutdraget.${d.outsidePeriod ? ` ${d.outsidePeriod} rader utanför månaden räknades inte.` : ''}${d.skipped ? ` ${d.skipped} rader kunde inte läsas.` : ''}</div>
+    <div class="small">Kontrollerna med utdraget: ${rv.ready ? 'redo för stängning' : `${rv.blocking} stoppar, ${rv.toExplain} att förklara`}. ${rv.findings.filter((f) => f.level === 'block' && !f.key.startsWith('B2:')).map((f) => f.title).join(' · ')}</div>
+    <table class="stack"><thead><tr><th>Datum</th><th>Text</th><th class="num">Belopp</th><th>Bok hade</th><th>Fortnox</th><th>Utfall</th></tr></thead><tbody>
+      ${d.rows.map((x) => h`<tr><td data-l="Datum" class="nw">${x.date}</td><td data-l="Text">${x.text}</td><td data-l="Belopp" class="num">${wholeKr(x.amountOre)}</td>
+        <td data-l="Bok hade" class="small">${x.proposal.label}${x.proposal.accounts ? ` · ${acc(x.proposal.accounts)}` : ''}${x.proposal.accounts && !x.proposal.sure ? ' (osäker)' : ''}</td>
+        <td data-l="Fortnox" class="small">${x.voucher ? `${x.voucher.id} ${x.voucher.date} · ${acc(x.voucher.counter)}${x.voucher.text ? ` · ${x.voucher.text}` : ''}` : '–'}</td>
+        <td data-l="Utfall">${chip(DRY[x.outcome])}</td></tr>`)}
+    </tbody></table>
+    ${d.missingInBank.length ? h`<div class="small"><b>Bokat på ${d.bankAccount} men saknas i kontoutdraget</b></div><table class="stack"><tbody>${d.missingInBank.map((e) => h`<tr><td data-l="Verifikation" class="nw">${e.voucher}</td><td data-l="Datum" class="nw">${e.date}</td><td data-l="Text">${e.text}</td><td data-l="Belopp" class="num">${wholeKr(e.amountOre)}</td><td data-l="Motkonton" class="small mut">${acc(e.counter)}</td></tr>`)}</tbody></table>` : ''}
+  </div>`;
 }
 
 /* ---------- PDF med markeringar ---------- */
@@ -801,6 +831,7 @@ async function viewBank(clientId, filter = S.bankFilter || 'open', source = S.ba
   const ruleById = Object.fromEntries(b.rules.map((r) => [r.id, r]));
   const why = (t) => {
     const m = t.match;
+    if (t.status === 'in_ledger') return h`Redan bokförd i Fortnox, verifikation ${m?.voucher ?? t.ledger_voucher ?? ''}`;
     if (t.status === 'matched') return m?.kind === 'card_payment' ? h`Inbetalning från företagskontot` : h`Kvitto från ${t.supplier_name}`;
     if (t.status === 'planned' || t.status === 'booked') {
       const ref = t.ledger_ref;

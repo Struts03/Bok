@@ -56,8 +56,14 @@ export interface MonthCloseInput {
   bank: {
     /** Senaste saldot enligt kontoutdragen till och med månadens sista dag. */
     balance: { date: string; ore: number } | null;
-    /** Senaste dagen som kontoutdragen täcker, och varför Bok tror det. */
+    /** Saldot vid slutet av senaste dagen före månaden som kontoutdragen visar. */
+    opening: { date: string; ore: number } | null;
+    /** Summan av bankkontots rader efter ingående saldots dag, till och med utgående saldots dag. */
+    linesBetweenOre: number;
+    /** Senaste dagen som kontoutdragen täcker. */
     coveredThrough: string | null;
+    /** Täckningen till månadens slut är visad av utdragets period eller av rader efter månaden. Annars ett antagande. */
+    coverageProven: boolean;
     coverageNote?: string;
     rows: BankRow[];
   };
@@ -140,6 +146,21 @@ export function monthCloseReview(i: MonthCloseInput) {
       evidence: [{ kind: 'intent', ref: w.id, date: w.date, text: `${w.kind} · ${w.state}`, amountOre: w.amountOre }], view: w.bankTransactionId ? 'bank' : 'underlag' });
   }
 
+  // D2. Kontoutdragen täcker hela månaden: saldo före den 1:a, saldo den sista, och raderna däremellan går ihop.
+  const b = i.bank;
+  const d2 = (level: CloseLevel, title: string, detail?: string, action?: string, amountOre?: number) =>
+    add({ key: 'D2', check: 'D2', level, title, detail, action, amountOre, account: i.bankAccount, view: 'bank',
+      evidence: [...(b.opening ? [{ kind: 'balance' as const, ref: 'opening', date: b.opening.date, text: 'Saldo före månaden', amountOre: b.opening.ore }] : []),
+        ...(b.balance ? [{ kind: 'balance' as const, ref: 'closing', date: b.balance.date, text: `Saldo enligt kontoutdraget${b.coverageNote ? ` (${b.coverageNote})` : ''}`, amountOre: b.balance.ore }] : [])] });
+  const chainGap = b.opening && b.balance ? b.balance.ore - b.opening.ore - b.linesBetweenOre : null;
+  if (!b.coveredThrough) d2('block', `Inget kontoutdrag för ${p.label} är inläst`, undefined, `Läs in kontoutdraget för ${p.from} – ${p.to} under Bank.`);
+  else if (b.coveredThrough < p.to) d2('block', `Kontoutdragen når bara till ${b.coveredThrough}`, undefined, `Läs in kontoutdraget till och med ${p.to}.`);
+  else if (!b.balance) d2('block', 'Kontoutdragen saknar saldo', 'Utan saldo går det inte att visa att alla rader finns, eller att jämföra banken med bokföringen.', 'Exportera kontoutdraget med saldokolumn, eller som camt.053.');
+  else if (!b.opening) d2('block', `Saldot före ${p.from} saknas`, 'Utan saldot vid månadens början går det inte att visa att inga rader saknas.', `Läs in ett kontoutdrag som börjar senast ${p.from}, med saldokolumn.`);
+  else if (chainGap !== 0) d2('block', `${kr(chainGap!)} saknas mellan saldona i kontoutdragen`, `Saldot gick från ${kr(b.opening.ore)} (${b.opening.date}) till ${kr(b.balance.ore)} (${b.balance.date}), men raderna däremellan summerar till ${kr(b.linesBetweenOre)}. Troligen saknas rader.`, 'Läs in kontoutdraget för hela perioden igen.', chainGap!);
+  else if (!b.coverageProven) d2('explain', `Bekräfta att kontoutdraget täcker ${p.label} ut`, b.coverageNote, `Saldona går ihop, men utdraget anger inte sin period och har inga rader efter ${p.to}. Läs in ett utdrag som sträcker sig förbi månadsskiftet, eller bekräfta.`);
+  else d2('ok', `Kontoutdragen täcker hela ${p.label}`, `Saldo ${kr(b.opening.ore)} den ${b.opening.date} och ${kr(b.balance.ore)} den ${b.balance.date}, raderna däremellan går ihop.`);
+
   if (i.year) {
     const y = i.year;
     const bal = balances(y.accounts, y.rows, p.to);
@@ -160,14 +181,10 @@ export function monthCloseReview(i: MonthCloseInput) {
         evidence: unbalanced.map(([v, e]) => ({ kind: 'voucher', ref: v, date: e.date, text: vText(v), amountOre: e.diff })), view: 'avstamning' }
       : { key: 'V1', check: 'V1', level: 'ok', title: `${plural(per.size, 'verifikation', 'verifikationer')} i ${p.label} går jämnt ut`, evidence: [], view: 'avstamning' });
 
-    // B1. Banken mot bankkontot på månadens sista dag.
+    // B1. Banken mot bankkontot på månadens sista dag. Kräver att kontoutdragen når dit (D2).
     const ledgerBank = bal.get(i.bankAccount) ?? 0;
     if (!i.bank.balance || !i.bank.coveredThrough || i.bank.coveredThrough < p.to) {
-      add({ key: 'B1', check: 'B1', level: 'block', title: `Bankens saldo den ${p.to} är okänt`, account: i.bankAccount,
-        detail: !i.bank.coveredThrough ? 'Inget kontoutdrag är inläst.'
-          : i.bank.coveredThrough < p.to ? `Kontoutdragen når bara till ${i.bank.coveredThrough}.`
-          : 'Kontoutdragen för månaden saknar saldo, så banken kan inte jämföras med bokföringen.',
-        action: `Läs in kontoutdraget till och med ${p.to}, med saldokolumn.`, evidence: [], view: 'bank' });
+      add({ key: 'B1', check: 'B1', level: 'info', title: `Banken jämförs med ${i.bankAccount} när kontoutdragen täcker månaden`, account: i.bankAccount, evidence: [], view: 'bank' });
     } else {
       const diff = i.bank.balance.ore - ledgerBank;
       // Det som förklarar skillnaden: obokade bankrader och Boks skrivningar som inte syns i kopian än.
@@ -238,7 +255,7 @@ export function monthCloseReview(i: MonthCloseInput) {
   }
 
   // Ordning efter månadsflödet: data, bank, bokningar, underlag, sedan det som kan förklaras.
-  const ORDER = ['D1', 'B1', 'B2', 'W1', 'U1', 'V1', 'I1', 'B3', 'I2', 'T1', 'M1'];
+  const ORDER = ['D1', 'D2', 'B1', 'B2', 'W1', 'U1', 'V1', 'I1', 'B3', 'I2', 'T1', 'M1'];
   out.sort((a, b) => ORDER.indexOf(a.check) - ORDER.indexOf(b.check));
   const blocking = out.filter((f) => f.level === 'block').length;
   const toExplain = out.filter((f) => f.level === 'explain').length;

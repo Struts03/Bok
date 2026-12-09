@@ -4,7 +4,7 @@
  */
 import { createHash } from 'node:crypto';
 import {
-  bankLines, cardPaymentLines, fingerprints, matchBankLine, nameTokens, parseStatement,
+  bankLines, cardPaymentLines, fingerprints, ledgerBankEntries, LEDGER_MATCH_DAYS, matchBankLine, matchLedgerRows, nameTokens, parseStatement,
   type BankLine, type BankMatch, type BankRule, type CardPaymentMade, type OpenCardReceipt, type OpenPayable,
 } from '../domain/bank.js';
 import type { VoucherLine } from '../domain/types.js';
@@ -37,9 +37,9 @@ export async function importStatement(db: Db, user: Actor, clientId: string, f: 
   const result = await withClients(db, [clientId], async (tx) => {
     const card = await assertCard(tx, opts.cardId, { credit: true });
     const imp = (await tx.query(
-      `INSERT INTO bank_imports (client_id, filename, format, sha256, rows_total, rows_new, rows_skipped, imported_by, card_id)
-       VALUES ($1,$2,$3,$4,$5,0,$6,$7,$8) RETURNING id`,
-      [clientId, f.filename, parsed.format, sha256, parsed.lines.length, parsed.skipped.length, user.name, card?.id ?? null],
+      `INSERT INTO bank_imports (client_id, filename, format, sha256, rows_total, rows_new, rows_skipped, imported_by, card_id, period_from, period_to)
+       VALUES ($1,$2,$3,$4,$5,0,$6,$7,$8,$9,$10) RETURNING id`,
+      [clientId, f.filename, parsed.format, sha256, parsed.lines.length, parsed.skipped.length, user.name, card?.id ?? null, parsed.period?.from ?? null, parsed.period?.to ?? null],
     )).rows[0].id as string;
     let added = 0;
     for (let i = 0; i < parsed.lines.length; i++) {
@@ -52,7 +52,7 @@ export async function importStatement(db: Db, user: Actor, clientId: string, f: 
       added += r.rowCount ?? 0;
     }
     await tx.query('UPDATE bank_imports SET rows_new = $2 WHERE id = $1', [imp, added]);
-    for (const b of parsed.balances) {
+    for (const b of [...(parsed.opening ? [parsed.opening] : []), ...parsed.balances]) {
       await tx.query(
         `INSERT INTO bank_balances (client_id, card_id, balance_date, balance_ore, import_id) VALUES ($1,$2,$3,$4,$5)
          ON CONFLICT (client_id, coalesce(card_id, '00000000-0000-0000-0000-000000000000'::uuid), balance_date)
@@ -68,7 +68,7 @@ export async function importStatement(db: Db, user: Actor, clientId: string, f: 
 
 /* ---------- Matchning ---------- */
 
-export interface ReconcileSummary { payments: number; receipts: number; rules: number; cardPayments: number; questions: number; review: number; customerPayments: number }
+export interface ReconcileSummary { payments: number; receipts: number; rules: number; cardPayments: number; questions: number; review: number; customerPayments: number; inLedger: number }
 
 /**
  * Går igenom öppna bankrader och gör det som går utan människa. Körs efter import och
@@ -77,7 +77,7 @@ export interface ReconcileSummary { payments: number; receipts: number; rules: n
  */
 export async function reconcileBank(db: Db, clientId: string, actor: string, opts: { lockedThrough?: string | null; today?: string; receivables?: OpenReceivable[]; payables?: LedgerPayable[] | null } = {}): Promise<ReconcileSummary> {
   const today = opts.today ?? new Date().toISOString().slice(0, 10);
-  const sum: ReconcileSummary = { payments: 0, receipts: 0, rules: 0, cardPayments: 0, questions: 0, review: 0, customerPayments: 0 };
+  const sum: ReconcileSummary = { payments: 0, receipts: 0, rules: 0, cardPayments: 0, questions: 0, review: 0, customerPayments: 0, inLedger: 0 };
   await withClients(db, [clientId], async (tx) => {
     const client = (await tx.query('SELECT * FROM clients WHERE id = $1', [clientId])).rows[0];
     if (!client) return;
@@ -96,13 +96,18 @@ export async function reconcileBank(db: Db, clientId: string, actor: string, opt
        FROM invoices i WHERE i.id = b.invoice_id AND b.status = 'matched' AND b.decided_by IS NULL AND i.status IN ('rejected','duplicate')`,
     );
 
-    const rows = (await tx.query(
+    let rows = (await tx.query(
       `SELECT id, to_char(booking_date,'YYYY-MM-DD') AS date, amount_ore, text, reference, status, match, card_id,
               EXISTS (SELECT 1 FROM questions q WHERE q.bank_transaction_id = b.id) AS asked
        FROM bank_transactions b
        WHERE status IN ('unmatched','awaiting_customer','awaiting_review') AND decided_by IS NULL
        ORDER BY card_id IS NOT NULL, booking_date, created_at FOR UPDATE SKIP LOCKED`,
     )).rows;
+    if (rows.length === 0) return;
+    // Rader som redan är bokförda i Fortnox ska inte bokas igen. De paras med verifikationer på bankkontot först.
+    const inLedger = await pairWithLedger(tx, clientId, client.bank_account, actor, rows.filter((x) => !x.card_id));
+    sum.inLedger = inLedger.size;
+    rows = rows.filter((x) => !inLedger.has(x.id));
     if (rows.length === 0) return;
 
     const payables: Array<OpenPayable & { ledgerRef: string }> = (await tx.query(
@@ -250,6 +255,38 @@ export async function reconcileBank(db: Db, clientId: string, actor: string, opt
   });
   return sum;
 }
+
+/**
+ * Bankrader som redan är bokförda i Fortnox: samma belopp på bankkontot i Boks kopia, högst tre dagar ifrån.
+ * Avgjorda rader tar sina verifikationer först. Parade rader får status in_ledger och bokas inte av Bok.
+ */
+async function pairWithLedger(tx: Tx, clientId: string, bankAccount: number, actor: string, open: Array<{ id: string; date: string }>): Promise<Set<string>> {
+  const done = new Set<string>();
+  if (!open.length) return done;
+  const dates = open.map((x) => x.date).sort();
+  const from = addDays(dates[0]!, -LEDGER_MATCH_DAYS), to = addDays(dates.at(-1)!, LEDGER_MATCH_DAYS);
+  const entries = ledgerBankEntries((await tx.query(
+    `SELECT v.external_id AS voucher, to_char(v.voucher_date,'YYYY-MM-DD') AS date, r.account, r.debit_ore, r.credit_ore
+     FROM ledger_rows r JOIN ledger_vouchers v ON v.id = r.voucher_id WHERE r.account = $1 AND v.voucher_date BETWEEN $2 AND $3`,
+    [bankAccount, from, to])).rows.map((x) => ({ voucher: x.voucher, date: x.date, account: x.account, debitOre: Number(x.debit_ore), creditOre: Number(x.credit_ore) })), bankAccount);
+  if (!entries.length) return done;
+  const all = (await tx.query(
+    `SELECT id, to_char(booking_date,'YYYY-MM-DD') AS date, amount_ore, status, decided_by, ledger_voucher FROM bank_transactions
+     WHERE card_id IS NULL AND status <> 'ignored' AND booking_date BETWEEN $1 AND $2`, [addDays(from, -LEDGER_MATCH_DAYS), addDays(to, LEDGER_MATCH_DAYS)])).rows;
+  const openIds = new Set(open.map((x) => x.id));
+  const pairs = matchLedgerRows(all.map((x) => ({ id: x.id, date: x.date, amountOre: Number(x.amount_ore), voucher: x.ledger_voucher,
+    resolved: !openIds.has(x.id) })), entries);
+  for (const [id, e] of pairs) {
+    if (!openIds.has(id)) continue;
+    const m = { kind: 'ledger', voucher: e.voucher, why: `Bokförd i Fortnox: verifikation ${e.voucher} den ${e.date}` };
+    await tx.query(`UPDATE bank_transactions SET status = 'in_ledger', ledger_voucher = $2, match = $3, version = version + 1 WHERE id = $1`, [id, e.voucher, JSON.stringify(m)]);
+    await closeQuestion(tx, clientId, id, `Köpet är redan bokfört i Fortnox (verifikation ${e.voucher}).`, null);
+    await audit(tx, { clientId, actor, entity: 'bank_transaction', entityId: id, action: 'in_ledger', data: { voucher: e.voucher, date: e.date } });
+    done.add(id);
+  }
+  return done;
+}
+const addDays = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 
 const daysBetween = (a: string, b: string) => Math.round((Date.parse(b) - Date.parse(a)) / 86_400_000);
 const fmtDate = (d: string) => new Date(d + 'T12:00:00Z').toLocaleDateString('sv-SE', { day: 'numeric', month: 'long', timeZone: 'UTC' });

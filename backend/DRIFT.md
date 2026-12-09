@@ -99,6 +99,7 @@ Prova sedan i ett testbolag hos Fortnox innan ditt riktiga bolag kopplas:
 9. Skattekonto: klistra in transaktionerna från Skatteverkets e-tjänst under **Skattekonto** och kontrollera att Bok läser rätt antal rader och rätt saldo. Konteringen följer texterna Skatteverket använder; rader Bok inte känner igen bokförs för hand.
 10. Lön: kontrollera avgiftssatserna och rutnumren i arbetsgivardeklarationen (`FEE` och `AGI_FIELDS` i `src/domain/payroll.ts`) mot Skatteverket för året, och skatteavdraget för varje anställd mot skattetabellen.
 11. Inbetalningar från kunder: kräver Kundfaktura i Fortnox och ett betalsätt som bokför på bankkontot. Kontrollera första gången att inbetalningen syns på fakturan i Fortnox och att 1510 minskar. Använder du Fortnox egen bankkoppling som prickar av fakturor, låt bara en av dem göra det.
+12. Bankens saldo: läs in kontoutdraget med saldokolumnen (Swedbanks "Bokfört saldo", annars "Saldo") eller som camt.053, och kontrollera att saldot på sidan Bank är detsamma som i internetbanken.
 
 ## 5. Slå på LLM-tolkningen
 

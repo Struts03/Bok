@@ -2,11 +2,13 @@ import type pg from 'pg';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/api/server.js';
 import type { Db } from '../src/db/pool.js';
-import { bankLines, fingerprints, matchBankLine, nameMatches, parseCamt053, parseStatement, toOre, type BankRule } from '../src/domain/bank.js';
+import { bankLines, dayEndBalances, fingerprints, matchBankLine, nameMatches, parseCamt053, parseStatement, toOre, type BankRule } from '../src/domain/bank.js';
 import { ExtractionWorker } from '../src/extraction/worker.js';
 import { OutboxWorker } from '../src/outbox/worker.js';
 import { answerQuestion } from '../src/services/customer.js';
-import { approveBankRule, decideBankTransaction, importStatement, proposeBankRule, reconcileBank } from '../src/services/bank.js';
+import { approveBankRule, bankBalanceCheck, decideBankTransaction, importStatement, proposeBankRule, reconcileBank } from '../src/services/bank.js';
+import { bankCheck, startLedgerSync } from '../src/services/ledger-copy.js';
+import { withClients } from '../src/db/pool.js';
 import { propose, registerDocument, registerInvoice } from '../src/services/invoices.js';
 import { approveRuleVersion, createSupplier, proposeRuleVersion } from '../src/services/rules.js';
 import type { LocalDocumentStore } from '../src/storage/documents.js';
@@ -38,14 +40,14 @@ describe('kontoutdrag', () => {
     const p = parseStatement(Buffer.from(SWEDBANK));
     expect(p.format).toBe('csv');
     expect(p.lines).toHaveLength(4);
-    expect(p.lines[0]).toEqual({ date: '2026-12-08', amountOre: -1_000_000, text: 'BG 5555-1234 NORDISK KONTORS', reference: '47110012' });
+    expect(p.lines[0]).toEqual({ date: '2026-12-08', amountOre: -1_000_000, text: 'BG 5555-1234 NORDISK KONTORS', reference: '47110012', balanceOre: 5_210_000 });
     expect(p.lines[1]).toMatchObject({ amountOre: -34_900, text: 'HORNETS JARN & FA' });
   });
 
   it('läser SEB-format med semikolon och Windows-1252', () => {
     const csv = 'Bokföringsdatum;Valutadatum;Verifikationsnummer;Text/mottagare;Belopp;Saldo\n2026-12-03;2026-12-03;5490123;Kortköp ÅHLÉNS CITY;-1 250,50;10 000,00\nsumma;;;;;\n';
     const p = parseStatement(Buffer.from(new Uint8Array([...csv].map((c) => ({ Å: 0xc5, É: 0xc9, ö: 0xf6 } as Record<string, number>)[c] ?? c.charCodeAt(0)))));
-    expect(p.lines).toEqual([{ date: '2026-12-03', amountOre: -125_050, text: 'Kortköp ÅHLÉNS CITY', reference: '5490123' }]);
+    expect(p.lines).toEqual([{ date: '2026-12-03', amountOre: -125_050, text: 'Kortköp ÅHLÉNS CITY', reference: '5490123', balanceOre: 1_000_000 }]);
     expect(p.skipped).toEqual([{ row: 3, reason: 'Ogiltigt datum "summa"' }]);
   });
 
@@ -398,5 +400,37 @@ describe('inbetalningar från kunder', () => {
     await outbox();
     expect(ledger.customerPayments.map((p) => [p.invoiceNumber, p.amountOre])).toEqual([['1043', 2_500_000], ['1045', 400_000], ['1045', 590_000]]);
     expect(ledger.customers.unpaid).toHaveLength(0);
+  });
+});
+
+/* ---------- Saldoavstämning ---------- */
+
+describe('bankens saldo mot bokföringen', () => {
+  it('saldo vid dagens slut, äldst eller nyast först, och camt CLBD', () => {
+    const l = (date: string, amountOre: number, balanceOre: number) => ({ date, amountOre, text: 'x', balanceOre });
+    const asc = [l('2026-12-01', -100, 900), l('2026-12-01', 500, 1400), l('2026-12-03', -400, 1000)];
+    expect(dayEndBalances(asc)).toEqual([{ date: '2026-12-01', balanceOre: 1400 }, { date: '2026-12-03', balanceOre: 1000 }]);
+    expect(dayEndBalances([...asc].reverse())).toEqual([{ date: '2026-12-01', balanceOre: 1400 }, { date: '2026-12-03', balanceOre: 1000 }]);
+    // Saldona går inte ihop: inga saldon hellre än fel.
+    expect(dayEndBalances([l('2026-12-01', -100, 900), l('2026-12-02', 500, 1500)])).toEqual([]);
+    expect(parseStatement(Buffer.from(SWEDBANK)).balances.at(-1)).toEqual({ date: '2026-12-08', balanceOre: 5_210_000 });
+    const camt = CAMT.replace('<Ntry>', '<Bal><Tp><CdOrPrtry><Cd>CLBD</Cd></CdOrPrtry></Tp><Amt Ccy="SEK">52100.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>2026-12-31</Dt></Dt></Bal><Ntry>');
+    expect(parseCamt053(camt).balances).toEqual([{ date: '2026-12-31', balanceOre: 5_210_000 }]);
+  });
+
+  it('skillnaden förklaras av bankrader som inte är bokförda', async () => {
+    ledger.years = [{ id: '2026', from: '2026-01-01', to: '2026-12-31' }];
+    ledger.accountPlan = { 2026: [{ number: 1930, name: 'Företagskonto', ibOre: 6_000_000, sru: null }, { number: 2081, name: 'Aktiekapital', ibOre: -6_000_000, sru: null }] };
+    ledger.yearVoucherList = [{ externalId: 'A1', date: '2026-12-02', description: 'Clas Ohlson', referenceType: 'MANUAL',
+      rows: [{ account: 5410, debitOre: 24_900, creditOre: 0 }, { account: 1930, debitOre: 0, creditOre: 24_900 }] }];
+    await (await startLedgerSync(db, ledger, 't', IDS.alfa)).done;
+    const r = await importStatement(db, ERIK, IDS.alfa, { filename: 'dec.csv', bytes: Buffer.from(SWEDBANK) }, { today: '2026-12-08' });
+    expect(r.balances).toBe(4);
+    const c = await withClients(db, [IDS.alfa], (tx) => bankBalanceCheck(tx, 1930));
+    // Banken 52 100 kr, bokföringen 60 000 − 249 = 59 751 kr. Tre bankrader (−10 474 kr) är inte bokförda; Clas Ohlson är bokförd men raden öppen.
+    expect(c).toMatchObject({ date: '2026-12-08', bankOre: 5_210_000, ledgerOre: 5_975_100, differenceOre: -765_100 });
+    expect(c!.unbooked.ore + c!.notInCopy.ore).toBe(-1_072_300 + 0);
+    expect(c!.unexplainedOre).toBe(-765_100 + 1_072_300);
+    expect(bankCheck(c, '2026-12-09').level).toBe('fail');
   });
 });

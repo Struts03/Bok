@@ -51,8 +51,15 @@ export async function importStatement(db: Db, user: Actor, clientId: string, f: 
       added += r.rowCount ?? 0;
     }
     await tx.query('UPDATE bank_imports SET rows_new = $2 WHERE id = $1', [imp, added]);
+    for (const b of parsed.balances) {
+      await tx.query(
+        `INSERT INTO bank_balances (client_id, card_id, balance_date, balance_ore, import_id) VALUES ($1,$2,$3,$4,$5)
+         ON CONFLICT (client_id, coalesce(card_id, '00000000-0000-0000-0000-000000000000'::uuid), balance_date)
+         DO UPDATE SET balance_ore = EXCLUDED.balance_ore, import_id = EXCLUDED.import_id, created_at = now()`,
+        [clientId, card?.id ?? null, b.date, b.balanceOre, imp]);
+    }
     await audit(tx, { clientId, actor: user.name, entity: 'bank_import', entityId: imp, action: 'imported', data: { cardId: card?.id ?? null, filename: f.filename, format: parsed.format, total: parsed.lines.length, added, skipped: parsed.skipped.length } });
-    return { importId: imp, format: parsed.format, total: parsed.lines.length, added, duplicates: parsed.lines.length - added, skipped: parsed.skipped };
+    return { importId: imp, format: parsed.format, balances: parsed.balances.length, total: parsed.lines.length, added, duplicates: parsed.lines.length - added, skipped: parsed.skipped };
   });
   const matched = await reconcileBank(db, clientId, 'bankmatchning', opts);
   return { ...result, matched };
@@ -484,7 +491,8 @@ export async function bankOverview(db: Db, clientId: string, filter: 'open' | 'a
        ORDER BY r.mode = 'paused', r.created_at DESC`,
     )).rows.map((r) => ({ ...r, vat_rate: Number(r.vat_rate) }));
     const client = (await tx.query('SELECT bank_account, missing_receipt_days, solo_mode, company_card_account FROM clients WHERE id = $1', [clientId])).rows[0];
-    return { transactions: tr, counts, imports, rules, sources, settings: client, soloMinHistory: SOLO_MIN_HISTORY };
+    const balance = await bankBalanceCheck(tx, client.bank_account);
+    return { transactions: tr, counts, imports, rules, sources, settings: client, soloMinHistory: SOLO_MIN_HISTORY, balance };
   });
 }
 
@@ -518,3 +526,47 @@ export async function matchCandidates(db: Db, clientId: string, bankTxId: string
 }
 
 export type { BankMatch };
+
+/* ---------- Saldoavstämning ---------- */
+
+/** Saldo på ett konto i Boks kopia av bokföringen vid dagens slut, eller null utan kopia för datumet. */
+export async function ledgerBalanceAt(tx: Tx, account: number, date: string): Promise<number | null> {
+  const y = (await tx.query(
+    `SELECT year_id, from_date FROM ledger_years WHERE from_date <= $1 ORDER BY (to_date >= $1) DESC, from_date DESC LIMIT 1`, [date])).rows[0];
+  if (!y) return null;
+  const ib = (await tx.query('SELECT ib_ore FROM ledger_accounts WHERE year_id = $1 AND number = $2', [y.year_id, account])).rows[0];
+  const mv = (await tx.query(
+    `SELECT coalesce(sum(r.debit_ore - r.credit_ore),0)::bigint AS s FROM ledger_rows r JOIN ledger_vouchers v ON v.id = r.voucher_id
+     WHERE v.year_id = $1 AND r.account = $2 AND v.voucher_date <= $3`, [y.year_id, account, date])).rows[0].s;
+  return Number(ib?.ib_ore ?? 0) + Number(mv);
+}
+
+/**
+ * Bankens saldo enligt senaste kontoutdraget mot bankkontot i bokföringen samma dag. Det som skiljer
+ * förklaras oftast av bankrader som inte är bokförda ännu, eller av att kopian är äldre än bokningarna.
+ */
+export async function bankBalanceCheck(tx: Tx, bankAccount: number) {
+  const b = (await tx.query(
+    `SELECT to_char(balance_date,'YYYY-MM-DD') AS d, balance_ore FROM bank_balances WHERE card_id IS NULL ORDER BY balance_date DESC LIMIT 1`)).rows[0];
+  if (!b) return null;
+  const ledger = await ledgerBalanceAt(tx, bankAccount, b.d);
+  const open = (await tx.query(
+    `SELECT count(*)::int AS n, coalesce(sum(amount_ore),0)::bigint AS s FROM bank_transactions
+     WHERE card_id IS NULL AND booking_date <= $1 AND status IN ('unmatched','awaiting_customer','awaiting_review')`, [b.d])).rows[0];
+  // Planerade eller bokförda av Bok efter senaste hämtningen syns inte i kopian än.
+  const lastSync = (await tx.query("SELECT max(finished_at) AS at FROM ledger_syncs WHERE status = 'done'")).rows[0].at as Date | null;
+  const pending = (await tx.query(
+    `SELECT count(*)::int AS n, coalesce(sum(b.amount_ore),0)::bigint AS s FROM bank_transactions b
+     WHERE b.card_id IS NULL AND b.booking_date <= $1 AND EXISTS (
+       SELECT 1 FROM booking_intents i WHERE i.bank_transaction_id = b.id AND (i.state <> 'booked' OR i.state_changed_at > coalesce($2, '-infinity'::timestamptz)))`,
+    [b.d, lastSync])).rows[0];
+  const bankOre = Number(b.balance_ore);
+  const differenceOre = ledger == null ? null : bankOre - ledger;
+  const explainedOre = Number(open.s) + Number(pending.s);
+  return {
+    date: b.d as string, bankOre, ledgerOre: ledger, differenceOre, account: bankAccount,
+    unbooked: { count: open.n as number, ore: Number(open.s) },
+    notInCopy: { count: pending.n as number, ore: Number(pending.s) },
+    unexplainedOre: differenceOre == null ? null : differenceOre - explainedOre,
+  };
+}

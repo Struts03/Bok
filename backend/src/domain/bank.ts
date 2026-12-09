@@ -17,6 +17,8 @@ export interface BankLine {
   reference?: string;
   /** Bankens eget id för raden (camt AcctSvcrRef), om det finns. */
   bankRef?: string;
+  /** Saldo efter raden, om utdraget har det. */
+  balanceOre?: number;
 }
 
 export interface ParsedStatement {
@@ -24,6 +26,36 @@ export interface ParsedStatement {
   lines: BankLine[];
   /** Rader som inte gick att läsa, med radnummer och orsak. */
   skipped: Array<{ row: number; reason: string }>;
+  /** Saldo vid dagens slut enligt banken, för de dagar utdraget visar det. */
+  balances: DayBalance[];
+}
+
+export interface DayBalance { date: string; balanceOre: number }
+
+/**
+ * Saldo vid dagens slut ur saldokolumnen. Bankerna listar raderna antingen äldst först eller
+ * nyast först; ordningen avgörs av att saldot efter en rad är saldot före plus beloppet.
+ * Går ordningen inte att avgöra, eller går saldona inte ihop, används inga saldon.
+ */
+export function dayEndBalances(lines: BankLine[]): DayBalance[] {
+  const withBal = lines.filter((l) => l.balanceOre != null);
+  if (withBal.length !== lines.length || !lines.length) return [];
+  let asc = 0, desc = 0;
+  for (let k = 1; k < lines.length; k++) {
+    const a = lines[k - 1]!, b = lines[k]!;
+    if (a.balanceOre! + b.amountOre === b.balanceOre) asc++;
+    if (b.balanceOre! + a.amountOre === a.balanceOre) desc++;
+  }
+  const n = lines.length - 1;
+  let ordered: BankLine[];
+  if (n === 0) ordered = lines;
+  else if (asc === n && desc < n) ordered = lines;
+  else if (desc === n && asc < n) ordered = [...lines].reverse();
+  else return [];
+  for (let k = 1; k < ordered.length; k++) if (ordered[k]!.date < ordered[k - 1]!.date) return [];
+  const out = new Map<string, number>();
+  for (const l of ordered) out.set(l.date, l.balanceOre!);
+  return [...out].map(([date, balanceOre]) => ({ date, balanceOre }));
 }
 
 /* ---------- Inläsning ---------- */
@@ -75,13 +107,25 @@ export function parseCamt053(xml: string): ParsedStatement {
       bankRef: tag(e, 'AcctSvcrRef'),
     });
   });
-  return { format: 'camt053', lines, skipped };
+  // Utgående bokfört saldo (CLBD) per utdrag.
+  const balances: DayBalance[] = [];
+  for (const b of tags(xml, 'Bal')) {
+    const code = tag(tag(b, 'Tp') ?? '', 'Cd');
+    if (code !== 'CLBD') continue;
+    const amt = b.match(/<(?:\w+:)?Amt[^>]*Ccy="SEK"[^>]*>([^<]+)</);
+    const ore = amt ? toOre(amt[1]!) : null;
+    const date = b.match(/<(?:\w+:)?Dt>\s*(?:<(?:\w+:)?(?:Dt|DtTm)>)?\s*(\d{4}-\d{2}-\d{2})/)?.[1];
+    if (ore === null || !date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+    balances.push({ date, balanceOre: (tag(b, 'CdtDbtInd') === 'DBIT' ? -1 : 1) * ore });
+  }
+  return { format: 'camt053', lines, skipped, balances };
 }
 
 const DATE_COLS = ['bokföringsdag', 'bokföringsdatum', 'bokförd', 'bokföringsdatum', 'datum', 'transaktionsdag', 'transaktionsdatum', 'reskontradatum'];
 const AMOUNT_COLS = ['belopp', 'belopp sek', 'summa', 'amount'];
 const TEXT_COLS = ['beskrivning', 'text', 'text/mottagare', 'rubrik', 'transaktion', 'namn', 'specifikation', 'meddelande'];
 const REF_COLS = ['referens', 'ocr', 'meddelande', 'verifikationsnummer'];
+const BALANCE_COLS = ['bokfört saldo', 'saldo', 'saldo sek', 'behållning', 'balance'];
 
 /**
  * CSV från internetbanken. Rubrikraden letas upp (bankerna har ibland rader ovanför den).
@@ -106,6 +150,7 @@ export function parseCsv(text: string): ParsedStatement {
   const ai = find(h, AMOUNT_COLS);
   const ti = find(h, TEXT_COLS);
   const ri = find(h.map((c, i) => (i === ti ? '' : c)), REF_COLS);
+  const bi = find(h, BALANCE_COLS);
   const lines: BankLine[] = [];
   const skipped: ParsedStatement['skipped'] = [];
   rows.slice(headerAt + 1).forEach((r, k) => {
@@ -115,9 +160,10 @@ export function parseCsv(text: string): ParsedStatement {
     if (!date) return skipped.push({ row, reason: `Ogiltigt datum "${r[di] ?? ''}"` });
     if (ore === null) return skipped.push({ row, reason: `Ogiltigt belopp "${r[ai] ?? ''}"` });
     if (ore === 0) return skipped.push({ row, reason: 'Beloppet är noll' });
-    lines.push({ date, amountOre: ore, text: (ti >= 0 ? r[ti] : '') || '(ingen text)', reference: ri >= 0 && r[ri] ? r[ri] : undefined });
+    const bal = bi >= 0 && r[bi] ? toOre(r[bi]!) : null;
+    lines.push({ date, amountOre: ore, text: (ti >= 0 ? r[ti] : '') || '(ingen text)', reference: ri >= 0 && r[ri] ? r[ri] : undefined, ...(bal !== null ? { balanceOre: bal } : {}) });
   });
-  return { format: 'csv', lines, skipped };
+  return { format: 'csv', lines, skipped, balances: dayEndBalances(lines) };
 }
 
 function splitRow(line: string, d: string): string[] {

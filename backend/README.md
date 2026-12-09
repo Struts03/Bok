@@ -23,7 +23,7 @@ npm start              # API på :3000, tolkning och utkorg var 2:a sekund
 ```
 
 ```bash
-npm test               # 211 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik, moms, avstämning, bokslut, årsredovisning, 3:12, skattekonto, lön och API
+npm test               # 213 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik, moms, avstämning, bokslut, årsredovisning, 3:12, skattekonto, lön och API
 ```
 
 Testerna behöver databasen `bokforing_test` och rollerna `app_owner` (ägare) och `app_user` (appen). Se `test/helpers.ts`.
@@ -82,6 +82,8 @@ Kontoutdraget läses in som camt.053 (ISO 20022) eller CSV från internetbanken 
 | Text som en godkänd bankregel känner igen (t.ex. "AVGIFT" → 6570) | Bokförs som verifikation, inom bolagets beloppsgräns och utanför låst period. |
 | Kortköp utan kvitto | Efter 5 dagar (inställning) får kunden en fråga i kundappen. Kommer kvittot kopplas det och frågan stängs. |
 | Allt annat, eller flera möjliga träffar | Konsulten avgör: bokför (och föreslå en bankregel), koppla till ett underlag, eller "bokförs inte" med förklaring. |
+
+**Saldot.** Har kontoutdraget en saldokolumn (eller utgående saldo i camt.053) sparar Bok saldot vid varje dags slut och jämför det senaste med bankkontot i Boks kopia av bokföringen samma dag. Skillnaden delas upp i bankrader som inte är bokförda än, bokningar som syns först efter nästa hämtning och det som inte förklaras. Går saldona i filen inte ihop rad för rad används de inte. Kontrollen syns på sidan Bank och under Avstämning.
 
 Hellre ingen träff än en gissning: bara samma belopp, eller två fakturor som passar, blir ett förslag och aldrig automatik. Bankregler följer samma fyraögonsprincip som leverantörsregler (i ensamläge: tre handbokförda rader på samma konto). Matchningen körs efter varje import och var femte minut.
 

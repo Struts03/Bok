@@ -8,6 +8,8 @@ import type { VatPeriodKind } from '../domain/vat.js';
 import type { LedgerPort } from '../ledger/port.js';
 import { ConflictError, NotAllowedError } from './invoices.js';
 import { receivables } from './receivables.js';
+import { bankBalanceCheck } from './bank.js';
+import type { Check } from '../domain/closing.js';
 
 /** Så många räkenskapsår bakåt som hålls i kopian: innevarande och två föregående, så att bokslut och årsredovisning har jämförelseår. */
 const YEARS = 3;
@@ -97,5 +99,30 @@ export async function closingStatus(db: Db, ledger: LedgerPort, clientId: string
     vatKind: data.client.vat_period as VatPeriodKind, bankAccount: data.client.bank_account,
     receivablesOre: rc?.available ? rc.outstandingOre : null,
   });
-  return { sync: data.sync, lastDone: data.lastDone, bankAccount: data.client.bank_account as number, year: { ...data.year, vouchers: data.vouchers }, review };
+  const bal = await withClients(db, [clientId], (tx) => bankBalanceCheck(tx, data.client.bank_account));
+  review.checks.push(bankCheck(bal, today));
+  return { sync: data.sync, lastDone: data.lastDone, bankAccount: data.client.bank_account as number, year: { ...data.year, vouchers: data.vouchers }, review, bankBalance: bal };
+}
+
+const krf = (ore: number) => new Intl.NumberFormat('sv-SE', { maximumFractionDigits: 0 }).format(Math.trunc(ore / 100));
+
+/** Kontrollen av bankens saldo mot bankkontot, som en konsult gör varje månad. */
+export function bankCheck(b: Awaited<ReturnType<typeof bankBalanceCheck>>, today: string): Check {
+  if (!b) return { level: 'info', title: 'Bankens saldo är inte avstämt', detail: 'Läs in ett kontoutdrag med saldokolumn (eller camt.053) under Bank, så jämför Bok saldot med bokföringen.' };
+  const old = (Date.parse(today) - Date.parse(b.date)) / 86_400_000 > 40;
+  if (b.differenceOre == null) return { level: 'info', title: `Bokföringen för ${b.date} är inte hämtad`, detail: 'Hämta bokföringen så att saldot kan jämföras.' };
+  if (b.differenceOre === 0) {
+    return old ? { level: 'warn', title: `Banken stämde med ${b.account} den ${b.date}, men kontoutdraget är gammalt`, detail: 'Läs in ett nytt kontoutdrag.' }
+      : { level: 'ok', title: `Bankens saldo stämmer med ${b.account} den ${b.date}` };
+  }
+  const parts = [
+    b.unbooked.count ? `${b.unbooked.count} bankrader för ${krf(b.unbooked.ore)} kr är inte bokförda än` : '',
+    b.notInCopy.count ? `${b.notInCopy.count} bokningar för ${krf(b.notInCopy.ore)} kr syns efter nästa hämtning` : '',
+  ].filter(Boolean);
+  const rest = b.unexplainedOre ?? 0;
+  return {
+    level: rest === 0 ? 'warn' : 'fail',
+    title: `Banken visar ${krf(b.bankOre)} kr den ${b.date}, ${b.account} visar ${krf(b.ledgerOre!)} kr`,
+    detail: [...parts, rest ? `${krf(rest)} kr förklaras inte av bankraderna. Leta efter en bokning på ${b.account} som inte finns i banken, eller en bankrad markerad Bokförs inte som saknas i bokföringen.` : 'Skillnaden förklaras av raderna ovan.'].join('. '),
+  };
 }

@@ -204,7 +204,9 @@ const statement = [
   '7,8327,9 123 456-7,Företagskonto,SEK,2026-11-30,2026-11-30,2026-11-30,,RANTA,"12,40","110 385,60"',
   '8,8327,9 123 456-7,Företagskonto,SEK,2026-11-28,2026-11-27,2026-11-28,,CLAS OHLSON 204,"-249,00","110 373,20"',
   '9,8327,9 123 456-7,Företagskonto,SEK,2026-11-27,2026-11-27,2026-11-27,,EUROCARD FAKTURA 2611,"-4 812,00","110 622,20"',
-].join('\n');
+].join('\n')
+  // Saldokolumnen tas bort: demons bokföring och kontoutdrag är påhittade var för sig och går inte ihop.
+  .replace(',Bokfört saldo', '').replace(/,"[\d ]+,\d{2}"$/gm, '');
 const bank = await importStatement(db, ERIK, ALFA, { filename: 'swedbank_dec.csv', bytes: Buffer.from(statement) });
 console.log('   bank:', bank.added, 'rader,', JSON.stringify(bank.matched));
 // Kortets utdrag (syntetiskt): ett köp med kvitto, ett utan, och inbetalningen från företagskontot.

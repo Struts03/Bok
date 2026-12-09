@@ -758,6 +758,7 @@ async function viewBank(clientId, filter = S.bankFilter || 'open', source = S.ba
       <span class="mut small">Exportera utdraget för ${cardName(card)} som CSV från kortutgivarens webbplats. Varje köp kopplas till sitt kvitto, och saknas ett kvitto får kunden en fråga. Inbetalningen till kortet kopplas till betalningen från företagskontot och bokförs inte två gånger.</span></div>` : h`<div class="card empty stack3" style="text-align:left">
       <b>Läs in bankens kontoutdrag</b>
       <span class="mut small">Exportera kontoutdraget från internetbanken som camt.053 (ISO 20022) eller CSV. Varje rad kopplas till en bokförd faktura eller ett kvitto, eller bokförs enligt en bankregel. Saknas ett kvitto får kunden en fråga. Samma rad läses aldrig in två gånger, så det går bra att läsa in överlappande perioder.</span></div>`}
+    ${!card && b.balance ? balanceCard(b.balance) : ''}
     ${total ? h`<div class="sect"><div class="seg" role="tablist">
         <label><input type="radio" name="bf" value="open" ${filter === 'open' ? new Raw('checked') : ''}><span>Öppna</span></label>
         <label><input type="radio" name="bf" value="all" ${filter === 'all' ? new Raw('checked') : ''}><span>Alla</span></label></div></div>
@@ -801,7 +802,7 @@ async function viewBank(clientId, filter = S.bankFilter || 'open', source = S.ba
     try {
       const r = await api('POST', `/clients/${clientId}/bank/import`, { filename: f.name, contentBase64: await readB64(f), ...(card ? { cardId: card.id } : {}) });
       const m = r.matched;
-      const parts = [`${r.added} nya rader`, r.duplicates ? `${r.duplicates} fanns redan` : '', m.payments ? `${m.payments} betalningar` : '', m.customerPayments ? `${m.customerPayments} inbetalningar på kundfakturor` : '', m.receipts ? `${m.receipts} kopplade till kvitton` : '', m.rules ? `${m.rules} bokförda enligt regel` : '', m.cardPayments ? `${m.cardPayments} ${m.cardPayments === 1 ? 'kortbetalning' : 'kortbetalningar'}` : '', m.questions ? `${m.questions} frågor till kunden` : ''].filter(Boolean);
+      const parts = [`${r.added} nya rader`, r.duplicates ? `${r.duplicates} fanns redan` : '', r.balances ? 'saldot inläst' : '', m.payments ? `${m.payments} betalningar` : '', m.customerPayments ? `${m.customerPayments} inbetalningar på kundfakturor` : '', m.receipts ? `${m.receipts} kopplade till kvitton` : '', m.rules ? `${m.rules} bokförda enligt regel` : '', m.cardPayments ? `${m.cardPayments} ${m.cardPayments === 1 ? 'kortbetalning' : 'kortbetalningar'}` : '', m.questions ? `${m.questions} frågor till kunden` : ''].filter(Boolean);
       toast(`Inläst: ${parts.join(', ')}.${r.skipped.length ? ` ${r.skipped.length} rader gick inte att läsa.` : ''}`);
       await refreshMe();
       reload();
@@ -1091,6 +1092,25 @@ async function viewClosing(clientId) {
     await viewClosing(clientId);
   };
   if (running) setTimeout(() => { if (location.hash === here) viewClosing(clientId).catch(fail); }, 2500);
+}
+
+/** Bankens saldo mot bankkontot i bokföringen, med det som förklarar skillnaden. */
+function balanceCard(x) {
+  const diff = x.differenceOre;
+  const ok = diff === 0;
+  const rest = x.unexplainedOre ?? 0;
+  return h`<div class="card stack3" style="margin-bottom:16px"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px">
+      <b>${ok ? h`<span class="ic ok" style="margin-right:6px">✓</span>Saldot stämmer med bokföringen` : diff == null ? 'Saldot kan inte jämföras än' : rest ? 'Saldot stämmer inte med bokföringen' : 'Skillnaden förklaras av bankrader som inte är bokförda'}</b>
+      <span class="small mut">enligt kontoutdraget ${longDate(x.date)}</span></div>
+    <table><tbody>
+      <tr><td>Saldo i banken</td><td class="num">${money(x.bankOre)}</td></tr>
+      <tr><td>Konto ${x.account} i bokföringen</td><td class="num">${x.ledgerOre == null ? 'hämta bokföringen under Avstämning' : money(x.ledgerOre)}</td></tr>
+      ${!ok && diff != null ? h`
+        ${x.unbooked.count ? h`<tr><td class="mut">${plural(x.unbooked.count, 'bankrad', 'bankrader')} till och med ${x.date} som inte är bokförda</td><td class="num mut">${money(x.unbooked.ore)}</td></tr>` : ''}
+        ${x.notInCopy.count ? h`<tr><td class="mut">${plural(x.notInCopy.count, 'bokning', 'bokningar')} som syns i kopian efter nästa hämtning</td><td class="num mut">${money(x.notInCopy.ore)}</td></tr>` : ''}
+        <tr class="tot"><td>${rest ? 'Skillnad som inte förklaras' : 'Kvar att förklara'}</td><td class="num" style="${rest ? 'color:var(--red)' : ''}">${money(rest)}</td></tr>` : ''}
+    </tbody></table>
+    ${rest && diff != null ? h`<span class="small mut">Leta efter en bokning på ${x.account} som inte finns i banken, till exempel en betalning bokförd två gånger, eller en bankrad markerad Bokförs inte som saknas i bokföringen.</span>` : ''}</div>`;
 }
 
 /* ---------- Skattekonto ---------- */

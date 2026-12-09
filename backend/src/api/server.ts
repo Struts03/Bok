@@ -20,6 +20,7 @@ import { approveLearnedRules, historyStatus, startHistoryImport } from '../servi
 import { computeVat, vatOverview, vatPeriodDetail } from '../services/vat.js';
 import { openReceivables, receivables } from '../services/receivables.js';
 import { ledgerPayables } from '../services/payables.js';
+import { calendarClient, calendarIcs, calendarStatus, createCalendarFeed, revokeCalendarFeed } from '../services/calendar.js';
 import { closingStatus, startLedgerSync } from '../services/ledger-copy.js';
 import { postYearEnd, saveYearEndDraft, yearEndStatus } from '../services/yearend.js';
 import { annualReport, saveAnnualDraft } from '../services/annual.js';
@@ -807,6 +808,42 @@ export function buildApp(deps: AppDeps) {
     const a = await forClient(req, reply);
     if (!a) return;
     return monthOverview(db, deps.ledgerFor(a.clientId), a.clientId);
+  });
+
+  // Kalenderprenumeration med tidsgränserna. Länken är hemlig och visas bara när den skapas.
+  const origin = (req: FastifyRequest) => `${String(req.headers['x-forwarded-proto'] ?? req.protocol).split(',')[0]}://${req.headers['x-forwarded-host'] ?? req.headers.host}`;
+  app.get('/clients/:clientId/calendar', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    return calendarStatus(db, a.clientId);
+  });
+  app.post('/clients/:clientId/calendar', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    const { token } = await createCalendarFeed(db, a.clientId, a.u.name);
+    calendarCache.delete(a.clientId);
+    const url = `${origin(req)}/cal/${token}.ics`;
+    return { url, webcal: url.replace(/^https?:/, 'webcal:') };
+  });
+  app.delete('/clients/:clientId/calendar', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    await revokeCalendarFeed(db, a.clientId);
+    calendarCache.delete(a.clientId);
+    return { ok: true };
+  });
+  // Hämtas av kalenderappen utan inloggning. Svaret sparas en halvtimme, så att Fortnox inte frågas vid varje hämtning.
+  const calendarCache = new Map<string, { at: number; ics: string }>();
+  app.get('/cal/:file', async (req, reply) => {
+    const token = (req.params as { file: string }).file.replace(/\.ics$/, '');
+    const clientId = await calendarClient(db, token);
+    if (!clientId) return reply.code(404).send('Kalendern finns inte. Skapa en ny länk i Bok.');
+    let hit = calendarCache.get(clientId);
+    if (!hit || Date.now() - hit.at > 30 * 60_000) {
+      hit = { at: Date.now(), ics: await calendarIcs(db, deps.ledgerFor(clientId), clientId, origin(req)) };
+      calendarCache.set(clientId, hit);
+    }
+    return reply.header('content-type', 'text/calendar; charset=utf-8').header('cache-control', 'private, max-age=900').send(hit.ics);
   });
 
   // Underlag i Fortnox inkorg: senaste kontroll, och hämtning på begäran.

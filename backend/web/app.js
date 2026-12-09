@@ -1142,7 +1142,7 @@ const daysTo = (d) => Math.round((Date.parse(d) - Date.parse(new Date().toISOStr
 async function viewOverview(clientId) {
   const c = client(clientId);
   if (!c) throw new Error('Klienten finns inte eller du saknar behörighet');
-  const r = await api('GET', `/clients/${clientId}/overview`);
+  const [r, cal] = await Promise.all([api('GET', `/clients/${clientId}/overview`), api('GET', `/clients/${clientId}/calendar`).catch(() => null)]);
   const here = `#/k/${clientId}/oversikt`;
   const month = new Date(r.today).toLocaleDateString('sv-SE', { month: 'long', year: 'numeric' });
   const act = r.tasks.filter((t) => t.level !== 'info');
@@ -1166,8 +1166,31 @@ async function viewOverview(clientId) {
       ${r.next.detail ? h`<span class="small mut">${r.next.detail}</span>` : ''}</div>` : ''}
     ${act.length ? h`<div class="card ovlist">${act.map(row)}</div>` : h`<div class="card empty">Inget att göra. Moms, lön, skattekonto, bank och bokslut är i fas.</div>`}
     ${info.length ? h`<div class="sect"><h2>Bra att veta</h2></div><div class="card ovlist">${info.map(row)}</div>` : ''}
+    ${cal ? h`<div class="card stack3" style="margin-top:16px" id="calcard"><div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+      <div><b>Påminnelser i din kalender</b><div class="small mut">${cal.active
+        ? `Prenumeration skapad ${when(cal.createdAt)}${cal.lastFetchedAt ? `, senast hämtad av kalendern ${when(cal.lastFetchedAt)}` : ', inte hämtad av någon kalender än'}.`
+        : 'Moms, skattekontot, arbetsgivardeklaration, årsstämma och deklaration hamnar i telefonens kalender, med påminnelse några dagar före. Kalendern uppdateras själv.'}</div></div>
+      <div class="tools"><button class="btn ${cal.active ? '' : 'pri'}" id="calnew">${cal.active ? 'Ny länk' : 'Lägg till i kalendern'}</button>${cal.active ? h`<button class="btn" id="calstop">Stäng av</button>` : ''}</div></div>
+      <div id="calurl"></div></div>` : ''}
     <p class="small mut" style="margin-top:14px">Tidsgränserna räknas ur bokföringen och bolagets inställningar. Kontrollera dem mot Skatteverket och Bolagsverket.</p>
   </div>`, here);
+  if ($('#calnew')) $('#calnew').onclick = async () => {
+    if (cal.active && !(await ask({ title: 'Ny kalenderlänk', text: 'Den gamla länken slutar fungera. Kalendrar som prenumererar på den behöver den nya länken.', ok: 'Skapa ny länk' }))) return;
+    try {
+      const x = await api('POST', `/clients/${clientId}/calendar`);
+      $('#calurl').innerHTML = String(h`<div class="stack3" style="border-top:1px solid var(--ln);padding-top:12px">
+        <div><a class="btn pri" href="${x.webcal}">Öppna i kalendern</a></div>
+        <span class="small mut">På iPhone och Mac öppnas Kalender direkt. I Google Kalender: Andra kalendrar → Från webbadress, och klistra in länken. Google visar inte påminnelserna från en prenumeration, så lägg till en avisering på kalendern där.</span>
+        <div style="display:flex;gap:8px"><input class="in" id="calinput" readonly value="${x.url}" style="flex:1"><button class="btn" id="calcopy">Kopiera</button></div>
+        <span class="small mut">Länken visas bara nu. Den ger läsrätt till tidsgränserna och beloppen i dem, så dela den inte.</span></div>`);
+      $('#calnew').hidden = true;
+      $('#calcopy').onclick = async () => { await navigator.clipboard.writeText(x.url).catch(() => $('#calinput').select()); toast('Länken är kopierad.'); };
+    } catch (e) { fail(e); }
+  };
+  if ($('#calstop')) $('#calstop').onclick = async () => {
+    if (!(await ask({ title: 'Stäng av kalendern', text: 'Länken slutar fungera, och kalendern slutar uppdateras.', ok: 'Stäng av', danger: true }))) return;
+    try { await api('DELETE', `/clients/${clientId}/calendar`); toast('Kalenderlänken är avstängd.'); route(); } catch (e) { fail(e); }
+  };
 }
 
 /* ---------- Skattekonto ---------- */

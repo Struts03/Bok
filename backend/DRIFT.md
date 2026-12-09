@@ -103,6 +103,7 @@ Prova sedan i ett testbolag hos Fortnox innan ditt riktiga bolag kopplas:
 13. Översikt: kontrollera tidsgränserna för årsredovisning och inkomstdeklaration 2 i `src/domain/deadlines.ts` mot Bolagsverket och Skatteverket.
 14. Fortnox inkorg: tryck **Hämta från Fortnox nu** under Underlag och kontrollera att det som ligger i Fortnox inkorg kommer in. Kommer inget från en mapp där det finns filer, jämför mappens id och namn med `INBOX_FOLDER_IDS` och `INBOX_FOLDER_NAMES` i `src/fortnox/adapter.ts` (markerat `VERIFIERA`). När Bok bokfört ett sådant underlag ska filen ha försvunnit ur inkorgen och synas på fakturan eller verifikationen i Fortnox.
 15. Leverantörsreskontran: under **Avstämning** ska kontrollen av 2440 mot obetalda leverantörsfakturor stämma. Gör den inte det finns troligen en betalning som bokförts som verifikation utan att fakturan prickats av. Prova sedan **Koppla** på en utbetalning under **Bank** för en faktura som är registrerad direkt i Fortnox, och kontrollera att betalningen syns på fakturan i Fortnox.
+16. Kalendern: tryck **Lägg till i kalendern** under Översikt på telefonen. Kontrollera att händelserna kommer in och att datumen stämmer med Skatteverkets och Bolagsverkets (moms, skattekontot och årsredovisning är markerade `VERIFIERA` i `src/domain/vat.ts`, `src/domain/taxaccount.ts` och `src/domain/deadlines.ts`). Länken byggs från adressen du använder, så öppna Bok via den riktiga adressen när du skapar den.
 
 ## 5. Slå på LLM-tolkningen
 

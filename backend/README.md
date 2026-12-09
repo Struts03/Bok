@@ -23,7 +23,7 @@ npm start              # API på :3000, tolkning och utkorg var 2:a sekund
 ```
 
 ```bash
-npm test               # 224 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik, moms, avstämning, bokslut, årsredovisning, 3:12, skattekonto, lön, Fortnox inkorg och API
+npm test               # 228 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik, moms, avstämning, bokslut, årsredovisning, 3:12, skattekonto, lön, Fortnox inkorg och API
 ```
 
 Testerna behöver databasen `bokforing_test` och rollerna `app_owner` (ägare) och `app_user` (appen). Se `test/helpers.ts`.
@@ -150,6 +150,8 @@ Fortnox API har inga bankrader (bankkopplingens transaktioner). Bok ser dem för
 
 Varje bolag har en översikt (klientens namn i menyn) med allt som behöver göras, sena saker först och med sista dag: momsdeklarationen, arbetsgivardeklarationen och lönen, inbetalning till skattekontot, bankrader och kontoutdrag, saldoavstämningen, fel i avstämningen, förfallna kundfakturor, bokslutet, årsredovisningen (sju månader efter årets slut) och inkomstdeklaration 2. Varje rad leder till sidan där saken görs. En del som inte går att läsa (till exempel Fortnox utan behörighet) hoppas över.
 
+
+**Påminnelser i kalendern.** Under Översikt skapas en hemlig länk som telefonens eller datorns kalender prenumererar på (`GET /cal/<nyckel>.ics`, iCalendar). Den innehåller momsens deadlines, betalningarna till skattekontot varje månad (med anställda: arbetsgivardeklarationen), årsstämman, årsredovisningen och inkomstdeklaration 2, ett år framåt, plus det på Översikt som har en sista dag. Försenat läggs på dagens datum. Varje händelse har en påminnelse kl 9 några dagar före och på dagen. Kalendern hämtar själv; svaret sparas en halvtimme. Bara nyckelns SHA-256 sparas, en ny länk gör den gamla ogiltig och länken kan stängas av. Google Kalender visar inte påminnelser från en prenumeration.
 ## Avstämning
 
 Bok håller en egen kopia av huvudboken i Fortnox: räkenskapsåren, kontoplanen med ingående balanser och alla verifikationer för innevarande och två föregående räkenskapsår. Första hämtningen startas med **Hämta bokföringen** under **Avstämning** och tar några minuter, eftersom varje verifikation läses för sig. Sedan hämtas bara nya verifikationer, av sig själv var tolfte timme. Fortnox läses, inget skrivs.

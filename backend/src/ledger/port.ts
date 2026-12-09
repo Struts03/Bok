@@ -88,6 +88,9 @@ export interface CustomerPaymentPayload {
   bankAccount: number;
 }
 
+/** En betalning i huvudboken, för att avgöra om en osäker skrivning redan finns. */
+export interface LedgerPaymentInfo { number: string; amountOre: Ore; date: string; info: string }
+
 export type LedgerRef =
   | { kind: 'supplier_invoice'; givenNumber: string; supplierNo: string }
   | { kind: 'voucher'; series: string; number: number; year: number }
@@ -172,6 +175,8 @@ export interface LedgerPort {
   createCustomerPayment?(p: CustomerPaymentPayload, marker: string): Promise<LedgerRef>;
   /** Letar efter en registrerad inbetalning på fakturan med samma belopp och datum. */
   findCustomerPayment?(p: CustomerPaymentPayload, marker: string): Promise<LedgerRef | null>;
+  /** Alla betalningar som är registrerade på en leverantörsfaktura (GivenNumber) eller kundfaktura (DocumentNumber). */
+  paymentsOn?(kind: 'supplier' | 'customer', ref: string): Promise<LedgerPaymentInfo[]>;
   /** Bokför inbetalningen. Idempotent. */
   bookkeepCustomerPayment?(ref: LedgerRef): Promise<void>;
   /** Alla verifikationsrader med transaktionsdatum i perioden, oavsett typ. Valfri. Används för momsen. */

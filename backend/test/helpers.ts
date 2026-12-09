@@ -11,6 +11,7 @@ import {
   LedgerUncertain,
   type CustomerInvoice,
   type LedgerPayable,
+  type LedgerPaymentInfo,
   type LedgerAccount,
   type LedgerYear,
   type FileToAttach,
@@ -197,6 +198,11 @@ export class FakeLedger implements LedgerPort {
     return hit ? { kind: 'supplier_payment' as const, number: hit.number, invoiceRef: hit.invoiceRef } : null;
   }
 
+  async paymentsOn(kind: 'supplier' | 'customer', ref: string): Promise<LedgerPaymentInfo[]> {
+    return kind === 'supplier'
+      ? this.payments.filter((x) => x.invoiceRef === ref).map((x) => ({ number: x.number, amountOre: x.amountOre, date: x.date, info: (x as { info?: string }).info ?? '' }))
+      : this.customerPayments.filter((x) => x.invoiceNumber === ref).map((x) => ({ number: x.number, amountOre: x.amountOre, date: x.date, info: '' }));
+  }
   async bookkeepSupplierPayment(ref: LedgerRef) {
     if (ref.kind !== 'supplier_payment') throw new Error('fel typ');
     this.payments.find((x) => x.number === ref.number)!.booked = true;

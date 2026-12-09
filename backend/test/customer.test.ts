@@ -53,7 +53,7 @@ describe('kundens sida', () => {
     expect(me.customerOf.map((c: { name: string }) => c.name)).toEqual(['Klient Alfa AB']);
     // Kunden når inte byråns vyer, och byrån inte kundvyn.
     expect((await app.inject({ method: 'GET', url: `/clients/${IDS.alfa}/documents`, headers: h })).statusCode).toBe(403);
-    expect((await app.inject({ method: 'GET', url: '/queue', headers: h })).json()).toEqual({ items: [], documents: [] });
+    expect((await app.inject({ method: 'GET', url: '/queue', headers: h })).json()).toEqual({ items: [], documents: [], writes: [] });
     expect((await app.inject({ method: 'GET', url: `/kund/${IDS.beta}`, headers: h })).statusCode).toBe(403);
     expect((await app.inject({ method: 'GET', url: `/kund/${IDS.alfa}`, headers: erik })).statusCode).toBe(403);
     const list = (await app.inject({ method: 'GET', url: `/clients/${IDS.alfa}/customers`, headers: erik })).json();

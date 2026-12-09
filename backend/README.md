@@ -23,7 +23,7 @@ npm start              # API på :3000, tolkning och utkorg var 2:a sekund
 ```
 
 ```bash
-npm test               # 242 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik, moms, avstämning, bokslut, årsredovisning, 3:12, skattekonto, lön, Fortnox inkorg, kalender, K10, månadsstängning och API
+npm test               # 247 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik, moms, avstämning, bokslut, årsredovisning, 3:12, skattekonto, lön, Fortnox inkorg, kalender, K10, månadsstängning och API
 ```
 
 Testerna behöver databasen `bokforing_test` och rollerna `app_owner` (ägare) och `app_user` (appen). Se `test/helpers.ts`.
@@ -166,6 +166,18 @@ En skillnad mellan banken och bankkontot förklaras bara av obokade bankrader oc
 **Bankrader som redan är bokförda i Fortnox** paras med verifikationerna på bankkontot i Boks kopia (samma belopp, högst 3 dagar isär, en till en, närmast i tid) och får statusen *Bokförd i Fortnox*. De skapar ingen bokning och ingen fråga. Detta sker först i varje bankmatchning.
 
 **Facitkörning:** längst ner på sidan väljer man kontoutdraget för en månad som redan är bokförd. Bok visar per bankrad vad den hade gjort (motkonto, eller att den hade frågat) och vilken verifikation som faktiskt finns i Fortnox, med utfallet *samma konto*, *annat konto*, *hade frågat dig* eller *saknas i Fortnox*, och listar bokningar på bankkontot som saknas i utdraget. Kontrollerna körs med utdraget i stället för de inlästa bankraderna. Allt körs i en skrivskyddad transaktion: utdraget läses inte in och inget skrivs (`POST /clients/:id/close-dry-run`, testat med radräkning före och efter).
+
+## Skrivspärren
+
+Med **Godkänn varje skrivning till Fortnox** (Inställningar → Bolaget, på för bolag som fanns när funktionen kom) skrivs inget till Fortnox som inte en människa har godkänt:
+
+- Skrivningar som Bok skapar av sig själv (betalningar och inbetalningar från banken, bankregler, kvitton och fakturor inom beloppsgränsen) hålls i tillståndet *väntar på godkännande* av en trigger i databasen, så ingen väg till utkorgen går förbi spärren. Det du själv har bokfört med en knapp går direkt.
+- De visas överst i **Att göra** under *Skrivningar till Fortnox*, med kontering, datum och bankrad: **Godkänn och skicka** eller **Släng**.
+- Ett osäkert utfall (timeout, och skrivningen hittas inte efter två sökningar) skickas aldrig igen av sig själv. Det blir *att kontrollera*: **Visa betalningarna i Fortnox** → **Den här är vår** (knyts och bokförs, ingen ny skrivning), **Finns inte i Fortnox, skicka** eller **Släng**.
+- Innan en betalning registreras letar Bok efter en betalning med samma belopp på fakturan, högst 5 dagar isär (t.ex. Fortnox bankkoppling med valutadag). Finns en, eller återstår mindre än beloppet på fakturan, blir det *att kontrollera* i stället för en skrivning.
+- Allt loggas med vem som godkände. Utan spärren fungerar utkorgen som förut.
+
+Lön, skattekonto och bokslut skrivs bara när du trycker på knappen på respektive sida och berörs inte.
 
 ## Avstämning
 

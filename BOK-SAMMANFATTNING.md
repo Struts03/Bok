@@ -177,7 +177,9 @@ En ren funktion (`src/domain/monthclose.ts`) avgör om en månad är redo för s
 
 Steg 2 är klart: bankrader som redan är bokförda i Fortnox paras med verifikationerna på bankkontot (samma belopp, högst 3 dagar isär) och får statusen *Bokförd i Fortnox* i stället för att bli frågor eller nya bokningar. Kontoutdragets täckning kontrolleras (period, saldo före den 1:a och på sista dagen, rader som går ihop mellan saldona). En facitkörning på stängningssidan jämför ett kontoutdrag för en bokförd månad med Fortnox, rad för rad, i en skrivskyddad transaktion (`src/services/closedryrun.ts`, `src/domain/dryrun.ts`).
 
-Kvar enligt planen: skrivspärr där varje skrivning till Fortnox godkänns, förklaringar och uppgifter som sparas, öppnas igen och mäts, och reskontror och skattekonto per månad.
+Steg 3 är klart: skrivspärren (`clients.write_approval`, tillstånden `held` och `verify`, `src/services/writegate.ts`). Automatiska skrivningar väntar på godkännande i Att göra, osäkra utfall skickas aldrig igen av sig själv, och en betalning som liknar en befintlig i Fortnox (samma belopp, ±5 dagar) eller överstiger det som återstår stoppas för kontroll.
+
+Kvar enligt planen: förklaringar och uppgifter som sparas, öppnas igen och mäts, och reskontror och skattekonto per månad.
 
 ## 6. Säkerhet
 
@@ -205,12 +207,9 @@ När avstämningen kördes mot det riktiga bolaget hittades:
 ---
 
 ### Kända svagheter i skrivningarna till Fortnox
-- Betalningar och inbetalningar på fakturor känns igen i Fortnox på faktura, belopp och exakt datum, inte på Boks id. En betalning som Fortnox egen bankkoppling registrerat med ett annat datum känns inte igen och kan registreras igen.
-- Efter en timeout söker utkorgen två gånger och skickar sedan igen av sig själv.
-- Det finns inget läge där varje skrivning måste godkännas. Skuggläge (gräns 0) stoppar bara fakturor, inte automatiska bankmatchningar.
-- Bankrader jämförs inte med verifikationer som redan finns på 1930, så rader som bokförts direkt i Fortnox blir "att avgöra".
-
-Det åtgärdas i steg 2 och 3 av planen innan piloten skriver något.
+- Betalningar och inbetalningar känns fortfarande igen på faktura, belopp och exakt datum, inte på Boks id. Med skrivspärren på stoppas dock en betalning med samma belopp inom 5 dagar för kontroll i stället för att registreras igen.
+- Utan skrivspärren skickar utkorgen igen av sig själv efter två sökningar utan träff. Med spärren blir det en kontroll.
+- Om Fortnox har ett textfält för Boks id på kundinbetalningar är inte kontrollerat (`VERIFIERA`).
 
 ## 9. Inte kontrollerat (`VERIFIERA` i koden)
 

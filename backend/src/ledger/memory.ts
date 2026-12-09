@@ -5,7 +5,7 @@ import type { HistoryInvoice, HistoryRow, HistoryVoucher } from '../domain/histo
  */
 import { DEMO_ACCOUNT_NAMES, demoLedgerVouchers } from './demo-history.js';
 import type { CustomerInvoice, FileToAttach, LedgerAccount, LedgerPort, LedgerRef, LedgerYear, SupplierInvoicePayload, SupplierPaymentPayload, SupplierRef, VoucherPayload, CustomerPaymentPayload } from './port.js';
-import { LedgerRejected, type LedgerPayable } from './port.js';
+import { LedgerRejected, type LedgerPayable, type LedgerPaymentInfo } from './port.js';
 
 export class MemoryLedger implements LedgerPort {
   readonly invoices: Array<{ givenNumber: string; supplierNo: string; invoiceNo: string; totalOre: number; comments: string; booked: boolean; files: string[] }> = [];
@@ -54,6 +54,11 @@ export class MemoryLedger implements LedgerPort {
   async findSupplierPayment(p: SupplierPaymentPayload) {
     const hit = this.payments.find((x) => x.invoiceRef === p.invoiceRef && x.amountOre === p.amountOre && x.date === p.paymentDate);
     return hit ? { kind: 'supplier_payment' as const, number: hit.number, invoiceRef: hit.invoiceRef } : null;
+  }
+  async paymentsOn(kind: 'supplier' | 'customer', ref: string): Promise<LedgerPaymentInfo[]> {
+    return kind === 'supplier'
+      ? this.payments.filter((x) => x.invoiceRef === ref).map((x) => ({ number: x.number, amountOre: x.amountOre, date: x.date, info: (x as { info?: string }).info ?? '' }))
+      : this.customerPayments.filter((x) => x.invoiceNumber === ref).map((x) => ({ number: x.number, amountOre: x.amountOre, date: x.date, info: '' }));
   }
   async bookkeepSupplierPayment(ref: LedgerRef) {
     if (ref.kind === 'supplier_payment') this.payments.find((x) => x.number === ref.number)!.booked = true;

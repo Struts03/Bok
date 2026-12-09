@@ -11,6 +11,7 @@ import {
   type CustomerPaymentPayload,
   type CustomerInvoice,
   type LedgerPayable,
+  type LedgerPaymentInfo,
   type LedgerAccount,
   type LedgerYear,
   type SupplierRef,
@@ -213,6 +214,18 @@ export class FortnoxLedger implements LedgerPort {
       (x) => String(x.InvoiceNumber) === p.invoiceRef && ore(x.Amount ?? 0) === p.amountOre && (x.PaymentDate ?? '') === p.paymentDate,
     );
     return hit ? { kind: 'supplier_payment', number: String(hit.Number), invoiceRef: p.invoiceRef } : null;
+  }
+
+  async paymentsOn(kind: 'supplier' | 'customer', ref: string): Promise<LedgerPaymentInfo[]> {
+    const q = new URLSearchParams({ invoicenumber: ref, limit: '500' });
+    if (kind === 'supplier') {
+      const r = await this.http.get<{ SupplierInvoicePayments?: FxSupplierPayment[] }>(`${PATHS.supplierInvoicePayments}?${q}`);
+      return (r.SupplierInvoicePayments ?? []).filter((x) => String(x.InvoiceNumber) === ref)
+        .map((x) => ({ number: String(x.Number), amountOre: ore(x.Amount ?? 0), date: x.PaymentDate ?? '', info: String((x as unknown as Record<string, unknown>)[MARKER_FIELDS.supplierPayment] ?? '') }));
+    }
+    const r = await this.http.get<{ InvoicePayments?: FxInvoicePayment[] }>(`${PATHS.invoicePayments}?${q}`);
+    return (r.InvoicePayments ?? []).filter((x) => String(x.InvoiceNumber) === ref)
+      .map((x) => ({ number: String(x.Number), amountOre: ore(x.Amount ?? 0), date: x.PaymentDate ?? '', info: '' }));
   }
 
   async bookkeepSupplierPayment(ref: LedgerRef): Promise<void> {

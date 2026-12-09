@@ -20,6 +20,11 @@ import type { DocumentStore } from '../storage/documents.js';
  *                                            └─inte hittad efter flera sökningar─▶ planned (nytt försök)
  *                                                                                 eller needs_human
  *
+ * Med skrivspärren på (clients.write_approval) skapas skrivningar som inte en människa godkänt i held, och
+ * utkorgen rör dem inte förrän de släpps till planned. Ett osäkert utfall skickas aldrig igen av sig själv:
+ * det går till verify och en människa avgör. En betalning skickas inte heller om fakturan redan har en
+ * betalning med samma belopp nära i tid, eller om det som återstår på fakturan är mindre än beloppet.
+ *
  * Grundregel: ett skrivande anrop som kan ha gått igenom görs aldrig om förrän
  * vi har sökt i Fortnox efter vår marker och inte hittat den.
  */
@@ -45,12 +50,17 @@ export interface WorkerOptions {
   actor: string;
 }
 
+/** Betalningar med samma belopp på samma faktura så här nära i tid kan vara samma betalning. */
+export const PAYMENT_NEAR_DAYS = 5;
+
 const DEFAULTS: WorkerOptions = { leaseMs: 120_000, reconcileGraceMs: 30_000, reconcileBeforeResend: 2, maxSendAttempts: 3, actor: 'utkorg' };
 
 type Row = {
   id: string; client_id: string; invoice_id: string | null; bank_transaction_id: string | null; marker: string; kind: 'supplier_invoice' | 'voucher' | 'supplier_payment' | 'customer_payment';
   payload: IntentPayload; state: string; send_attempts: number; reconcile_attempts: number; ledger_ref: LedgerRef | null;
   file_attached: boolean; state_changed_at: Date;
+  /** Skrivspärren är på för bolaget. */
+  gated: boolean;
 };
 
 export class OutboxWorker {
@@ -82,7 +92,7 @@ export class OutboxWorker {
       const r = await tx.query(
         `UPDATE booking_intents SET lease_until = now() + ($2 || ' milliseconds')::interval
          WHERE id = $1 AND (lease_until IS NULL OR lease_until < now()) AND state IN ('planned','sending','unknown','created')
-         RETURNING *`,
+         RETURNING *, (SELECT c.write_approval FROM clients c WHERE c.id = booking_intents.client_id) AS gated`,
         [id, String(this.o.leaseMs)],
       );
       return (r.rows[0] as Row) ?? null;
@@ -159,11 +169,15 @@ export class OutboxWorker {
         ref = (await ledger.findSupplierInvoice(p, supplierNo, row.marker)) ?? (await ledger.createSupplierInvoice(p, supplierNo, row.marker));
       } else if (row.kind === 'supplier_payment') {
         // Kan redan vara registrerad, t.ex. av Fortnox egen bankkoppling: registrera den inte två gånger.
-        ref = (await ledger.findSupplierPayment(row.payload.supplierPayment!, row.marker)) ?? (await ledger.createSupplierPayment(row.payload.supplierPayment!, row.marker));
+        const found = await ledger.findSupplierPayment(row.payload.supplierPayment!, row.marker);
+        if (!found && row.gated) { const why = await this.paymentDoubt(row, ledger); if (why) return this.move(row, 'verify', { error: why }); }
+        ref = found ?? (await ledger.createSupplierPayment(row.payload.supplierPayment!, row.marker));
       } else if (row.kind === 'customer_payment') {
         if (!ledger.createCustomerPayment) throw new LedgerRejected('Huvudboken kan inte registrera inbetalningar på kundfakturor');
         // Fortnox egen bankkoppling kan redan ha prickat av fakturan: registrera den inte två gånger.
-        ref = (await ledger.findCustomerPayment?.(row.payload.customerPayment!, row.marker)) ?? (await ledger.createCustomerPayment(row.payload.customerPayment!, row.marker));
+        const found = await ledger.findCustomerPayment?.(row.payload.customerPayment!, row.marker) ?? null;
+        if (!found && row.gated) { const why = await this.paymentDoubt(row, ledger); if (why) return this.move(row, 'verify', { error: why }); }
+        ref = found ?? (await ledger.createCustomerPayment(row.payload.customerPayment!, row.marker));
       } else {
         await this.assertInboxFileUnused(row, ledger);
         ref = await ledger.createVoucher(row.payload.voucher!, row.marker);
@@ -178,6 +192,34 @@ export class OutboxWorker {
       // Fel innan anropet (t.ex. leverantörssökning) räknas också som osäkert.
       return this.move(row, 'unknown', { error: (e as Error).message, resetReconcile: true });
     }
+  }
+
+  /**
+   * Skäl att inte registrera en betalning utan att en människa tittat: en betalning med samma belopp
+   * högst PAYMENT_NEAR_DAYS dagar isär finns redan på fakturan (t.ex. registrerad av Fortnox bankkoppling
+   * med valutadag i stället för bokföringsdag), eller så återstår mindre än beloppet. Null om inget talar emot.
+   */
+  private async paymentDoubt(row: Row, ledger: LedgerPort): Promise<string | null> {
+    const sp = row.payload.supplierPayment, cp = row.payload.customerPayment;
+    const kind = sp ? 'supplier' as const : 'customer' as const;
+    const ref = sp ? sp.invoiceRef : cp!.invoiceNumber;
+    const amount = (sp ?? cp)!.amountOre, date = (sp ?? cp)!.paymentDate;
+    const kr = (o: number) => `${(o / 100).toLocaleString('sv-SE', { minimumFractionDigits: 2 })} kr`;
+    if (ledger.paymentsOn) {
+      const near = (await ledger.paymentsOn(kind, ref)).filter((x) => x.amountOre === amount && Math.abs(Date.parse(x.date) - Date.parse(date)) <= PAYMENT_NEAR_DAYS * 86_400_000);
+      if (near.length) return `Fakturan ${ref} har redan ${near.length === 1 ? 'en betalning' : `${near.length} betalningar`} på ${kr(amount)} (${near.map((x) => `nr ${x.number} den ${x.date}`).join(', ')}). Kontrollera om det är samma betalning.`;
+    }
+    if (sp && ledger.unpaidSupplierInvoices) {
+      const inv = (await ledger.unpaidSupplierInvoices()).find((x) => x.givenNumber === ref);
+      if (!inv) return `Leverantörsfakturan ${ref} är inte längre obetald i Fortnox.`;
+      if (inv.balanceOre < amount) return `Det återstår ${kr(inv.balanceOre)} på leverantörsfakturan ${ref}, mindre än betalningen på ${kr(amount)}.`;
+    }
+    if (cp && ledger.customerInvoices) {
+      const inv = (await ledger.customerInvoices(date)).unpaid.find((x) => x.number === ref);
+      if (!inv) return `Kundfakturan ${ref} är inte längre obetald i Fortnox.`;
+      if (inv.balanceOre < amount) return `Det återstår ${kr(inv.balanceOre)} på kundfakturan ${ref}, mindre än inbetalningen på ${kr(amount)}.`;
+    }
+    return null;
   }
 
   /**
@@ -226,6 +268,10 @@ export class OutboxWorker {
         row.state = 'created';
         row.ledger_ref = found;
         return await this.finalize(row, ledger);
+      }
+      if (row.reconcile_attempts + 1 >= this.o.reconcileBeforeResend && row.gated) {
+        // Med spärren skickas inget igen av sig själv: en människa kontrollerar i Fortnox.
+        return this.move(row, 'verify', { error: 'Svaret från Fortnox uteblev och skrivningen hittas inte. Kontrollera i Fortnox innan den skickas igen.', resetReconcile: true });
       }
       if (row.reconcile_attempts + 1 >= this.o.reconcileBeforeResend) {
         // Säkert efter flera sökningar utan träff: bokningen skapades inte.

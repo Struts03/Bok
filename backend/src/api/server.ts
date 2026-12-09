@@ -29,6 +29,7 @@ import { ownerAdvice, saveOwnerInputs } from '../services/owner.js';
 import { bookTaxEntries, ignoreTaxEntry, importTaxAccount, taxAccountStatus } from '../services/taxaccount.js';
 import { monthOverview } from '../services/overview.js';
 import { closeDryRun } from '../services/closedryrun.js';
+import { pendingWrites, releaseWrite, resolveWrite, writeCandidates } from '../services/writegate.js';
 import { defaultClosePeriod, monthCloseStatus } from '../services/monthclose.js';
 import { fortnoxInboxStatus, importFortnoxInbox } from '../services/fortnox-inbox.js';
 import { discardPayroll, EmployeeInput, markAgiFiled, payrollState, PayrollInput, postPayroll, saveEmployee } from '../services/payroll.js';
@@ -364,7 +365,7 @@ export function buildApp(deps: AppDeps) {
         LEFT JOIN LATERAL (SELECT * FROM questions WHERE document_id = d.id AND invoice_id IS NULL ORDER BY created_at DESC LIMIT 1) q ON true
         WHERE d.extraction_status IN ('needs_human','failed')
         ORDER BY d.received_at`);
-      return { items: r.rows.map((x) => ({ ...x, total_ore: Number(x.total_ore) })), documents: d.rows };
+      return { items: r.rows.map((x) => ({ ...x, total_ore: Number(x.total_ore) })), documents: d.rows, writes: await pendingWrites(tx) };
     });
   });
 
@@ -725,6 +726,23 @@ export function buildApp(deps: AppDeps) {
     const { period } = req.params as { period: string };
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) return reply.code(400).send({ error: 'Perioden anges som ÅÅÅÅ-MM' });
     return monthCloseStatus(db, a.clientId, period);
+  });
+  // Skrivspärren: godkänn, kontrollera eller släng skrivningar till Fortnox.
+  app.post('/clients/:clientId/writes/:intentId/release', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    return releaseWrite(db, a.u, a.clientId, (req.params as { intentId: string }).intentId);
+  });
+  app.post('/clients/:clientId/writes/:intentId/resolve', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    const b = z.object({ action: z.enum(['ours', 'resend', 'discard']), number: z.string().max(40).optional(), note: z.string().max(500).optional() }).parse(req.body);
+    return resolveWrite(db, deps.ledgerFor(a.clientId), a.u, a.clientId, (req.params as { intentId: string }).intentId, b);
+  });
+  app.get('/clients/:clientId/writes/:intentId/candidates', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    return { payments: await writeCandidates(db, deps.ledgerFor(a.clientId), a.clientId, (req.params as { intentId: string }).intentId) };
   });
   // Facitkörning: ett kontoutdrag för en redan bokförd månad jämförs med Fortnox. Skriver ingenting.
   app.post('/clients/:clientId/close-dry-run', async (req, reply) => {

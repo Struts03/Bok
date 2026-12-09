@@ -12,11 +12,12 @@ export const SettingsSchema = z.object({
   bank_account: z.number().int().min(1000).max(1999).optional(),
   missing_receipt_days: z.number().int().min(0).max(60).optional(),
   vat_period: z.enum(['month', 'quarter', 'year']).optional(),
+  write_approval: z.boolean().optional(),
 }).strict();
 export type Settings = z.infer<typeof SettingsSchema>;
 
 /** Kolumnerna som får ändras. Namnen kommer härifrån, aldrig från anropet. */
-const COLUMNS = ['receipt_series', 'company_card_account', 'own_money_account', 'receipt_paid_with_default', 'solo_mode', 'auto_limit_ore', 'bank_account', 'missing_receipt_days', 'vat_period'] as const;
+const COLUMNS = ['receipt_series', 'company_card_account', 'own_money_account', 'receipt_paid_with_default', 'solo_mode', 'auto_limit_ore', 'bank_account', 'missing_receipt_days', 'vat_period', 'write_approval'] as const;
 
 export async function readSettings(db: Db, clientId: string) {
   return withClients(db, [clientId], async (tx) => {

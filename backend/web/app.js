@@ -220,13 +220,59 @@ function renderLogin() {
 }
 
 /* ---------- Att göra ---------- */
+/* ---------- Skrivningar till Fortnox som väntar på dig ---------- */
+function writesSection(ws) {
+  const held = ws.filter((w) => w.state === 'held').length, verify = ws.length - held;
+  const line = (l) => `${l.account} ${l.debitOre ? `debet ${wholeKr(l.debitOre)}` : `kredit ${wholeKr(l.creditOre)}`}`;
+  return h`<div class="sect"><h2>Skrivningar till Fortnox</h2><span class="small mut">${[verify ? `${verify} att kontrollera` : '', held ? `${held} att godkänna` : ''].filter(Boolean).join(' · ')}. Inget skrivs till Fortnox förrän du godkänt det.</span></div>
+    <div class="card"><ul class="chk">${ws.map((w) => h`<li id="w-${w.id}"><span class="ic ${w.state === 'verify' ? 'fail' : 'warn'}">!</span><span style="min-width:0;flex:1">
+      <b style="font-weight:500">${w.title}</b>
+      <div class="small mut">${S.clients.length > 1 ? `${w.clientName} · ` : ''}${w.date}${w.bankText ? ` · bankrad ${w.bankText}` : ''} · ${w.lines.map(line).join(', ')}</div>
+      ${w.state === 'verify' ? h`<div class="small" style="margin-top:4px">${w.error || 'Det är osäkert om skrivningen redan finns i Fortnox.'}</div>` : ''}
+      <div class="wact" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
+        ${w.state === 'held' ? h`<button class="btn pri" data-w="release" data-id="${w.id}">Godkänn och skicka</button>`
+          : h`${w.kind.endsWith('_payment') ? h`<button class="btn" data-w="cands" data-id="${w.id}">Visa betalningarna i Fortnox</button>` : ''}<button class="btn" data-w="resend" data-id="${w.id}">Finns inte i Fortnox, skicka</button>`}
+        <button class="btn" data-w="discard" data-id="${w.id}">Släng</button>
+        ${w.invoiceId ? h`<a class="btn" href="#/k/${w.clientId}/f/${w.invoiceId}">Öppna fakturan</a>` : w.bankTransactionId ? h`<a class="btn" href="#/k/${w.clientId}/bank">Öppna banken</a>` : ''}
+      </div><div class="cands small" style="margin-top:6px"></div></span></li>`)}</ul></div>`;
+}
+function bindWrites(ws, reload) {
+  const byId = new Map(ws.map((w) => [w.id, w]));
+  document.querySelectorAll('[data-w]').forEach((b) => (b.onclick = async () => {
+    const w = byId.get(b.dataset.id);
+    const base = `/clients/${w.clientId}/writes/${w.id}`;
+    try {
+      if (b.dataset.w === 'release') await api('POST', `${base}/release`);
+      else if (b.dataset.w === 'resend') {
+        if (!confirm('Har du kontrollerat i Fortnox att den inte finns? Då skickas den en gång till.')) return;
+        await api('POST', `${base}/resolve`, { action: 'resend' });
+      } else if (b.dataset.w === 'discard') {
+        const note = prompt('Varför ska den inte skickas? Det sparas i loggen.', w.state === 'verify' ? 'Finns redan i Fortnox' : '');
+        if (note == null) return;
+        await api('POST', `${base}/resolve`, { action: 'discard', note });
+      } else if (b.dataset.w === 'cands') {
+        const out = document.querySelector(`#w-${w.id} .cands`);
+        const c = await api('GET', `${base}/candidates`);
+        out.innerHTML = val(c.payments.length ? h`<div class="mut">Betalningar på fakturan i Fortnox:</div>${c.payments.map((p) => h`<div style="display:flex;gap:8px;align-items:center;margin-top:4px"><span>Nr ${p.number} · ${p.date} · ${wholeKr(p.amountOre)}${p.info ? ` · ${p.info}` : ''}</span>${p.amountOre === w.amountOre ? h`<button class="btn" data-ours="${p.number}">Den här är vår</button>` : ''}</div>`)}`
+          : h`<div class="mut">Fakturan har inga betalningar i Fortnox.</div>`);
+        out.querySelectorAll('[data-ours]').forEach((o) => (o.onclick = async () => {
+          try { await api('POST', `${base}/resolve`, { action: 'ours', number: o.dataset.ours }); reload(); } catch (e) { fail(e); }
+        }));
+        return;
+      }
+      reload();
+    } catch (e) { fail(e); }
+  }));
+}
+
 async function viewQueue() {
   const [q, ov, cs] = await Promise.all([api('GET', '/queue'), api('GET', '/overview'), api('GET', '/close-summary').catch(() => null)]);
   const items = q.items;
   const autoPct = ov.invoices ? Math.round((ov.auto / ov.invoices) * 100) : 0;
   const n = items.length + q.documents.length;
+  const writes = q.writes || [];
   shell(h`<div class="fadein">
-    <div class="top"><div><h1>Att göra</h1><div class="sub">${n ? `${items.length} fakturor och ${q.documents.length} underlag behöver dig` : 'Inget väntar på dig just nu'}</div></div>
+    <div class="top"><div><h1>Att göra</h1><div class="sub">${n || writes.length ? [writes.length ? `${writes.length} skrivningar till Fortnox` : '', `${items.length} fakturor och ${q.documents.length} underlag`].filter(Boolean).join(', ') + ' behöver dig' : 'Inget väntar på dig just nu'}</div></div>
       <div class="tools"><span class="live"><i></i>Tolkning och bokning är igång</span></div></div>
     <div class="kpis">
       <div class="card kpi"><div class="n">${ov.documents}</div><div class="l">Underlag in</div><div class="c">senaste 30 dagarna</div></div>
@@ -234,6 +280,7 @@ async function viewQueue() {
       <div class="card kpi"><div class="n">${ov.booked}</div><div class="l">Bokförda</div><div class="c">${krShort.format(ov.booked_ore / 100)} kr</div></div>
       <div class="card kpi"><div class="n">${ov.open}</div><div class="l">Väntar på granskning</div><div class="c">${ov.blocked ? `varav ${ov.blocked} blockerade` : 'inga blockerade'}</div></div>
     </div>
+    ${writes.length ? writesSection(writes) : ''}
     ${cs ? closeSummary(cs) : ''}
     ${items.length ? h`<div class="card scroll" style="padding:4px 8px"><table class="stack" id="qt">
       <thead><tr><th>Leverantör</th><th class="hideM">Klient</th><th>Faktura</th><th class="num">Belopp</th><th>Varför</th><th>Status</th></tr></thead>
@@ -254,6 +301,7 @@ async function viewQueue() {
         <td data-l="Klient" class="hideM mut">${d.client_name}</td><td data-l="Typ">${DOCTYPE[d.doc_type] || '–'}</td><td data-l="Orsak" class="small">${d.question_answered_at ? h`<span class="chip ans">Kunden har svarat</span> ` : d.question_id ? h`<span class="chip">Väntar på kund</span> ` : ''}${d.extraction_note || ''}</td></tr>`)}</tbody></table></div>` : ''}
   </div>`, '#/');
   document.querySelectorAll('tr[data-href]').forEach((tr) => (tr.onclick = () => go(tr.dataset.href)));
+  bindWrites(writes, () => viewQueue().catch(fail));
   S.view = { keys: (e) => {
     const rows = [...document.querySelectorAll('#qt tr[data-i]')];
     if (!rows.length) return;
@@ -1029,6 +1077,8 @@ async function viewSettings(clientId) {
       </div>
       <div class="card stack3"><h2 style="margin:0">Automatik</h2>
         ${num('auto_limit_kr', 'Högsta belopp som bokförs automatiskt, kr', krShort.format(st.auto_limit_ore / 100), 'Allt över gränsen granskas, oavsett regel')}
+        <label class="chkrow"><input type="checkbox" name="write_approval" ${st.write_approval ? new Raw('checked') : ''}>
+          <span><b style="font-weight:500">Godkänn varje skrivning till Fortnox</b><br><span class="small mut">Det som Bok bokför av sig själv, till exempel betalningar från banken och regler, väntar i Att göra tills du godkänt det. Är det osäkert om en skrivning redan finns i Fortnox skickas den aldrig igen av sig själv: du kontrollerar först.</span></span></label>
         <label class="chkrow"><input type="checkbox" name="solo_mode" ${st.solo_mode ? new Raw('checked') : ''}>
           <span><b style="font-weight:500">Ensamläge</b><br><span class="small mut">För ett bolag där ägaren sköter bokföringen själv. Du får godkänna din egen regel som automatisk när den har en beloppsgräns och tre underlag från leverantören har bokförts för hand på samma konto. Annars krävs en kollega.</span></span></label>
       </div>
@@ -1103,6 +1153,7 @@ async function viewSettings(clientId) {
       receipt_series: String(f.get('receipt_series')).trim().toUpperCase(),
       auto_limit_ore: Math.round(Number(String(f.get('auto_limit_kr')).replace(/\s/g, '').replace(',', '.')) * 100),
       solo_mode: f.get('solo_mode') === 'on',
+      write_approval: f.get('write_approval') === 'on',
       bank_account: toInt('bank_account'),
       missing_receipt_days: toInt('missing_receipt_days'),
       vat_period: f.get('vat_period'),

@@ -138,11 +138,14 @@ export function monthCloseReview(i: MonthCloseInput) {
 
   // W1. Boks skrivningar som inte är klara.
   for (const w of intents) {
-    const verify = w.state === 'unknown' || w.state === 'sending' || w.state === 'needs_human';
+    const verify = w.state === 'unknown' || w.state === 'sending' || w.state === 'needs_human' || w.state === 'verify';
+    const held = w.state === 'held';
     add({ key: `W1:${w.id}`, check: 'W1', level: 'block',
-      title: verify ? `Osäkert om ${w.text} finns i Fortnox` : `${w.text} är inte bokförd i Fortnox än`, amountOre: w.amountOre,
+      title: held ? `${w.text} väntar på ditt godkännande` : verify ? `Osäkert om ${w.text} finns i Fortnox` : `${w.text} är inte bokförd i Fortnox än`, amountOre: w.amountOre,
       detail: w.error ?? undefined,
-      action: verify ? 'Kontrollera i Fortnox om bokningen finns innan något görs om.' : 'Vänta tills utkorgen har bokfört den.',
+      action: held ? 'Godkänn eller släng den under Skrivningar till Fortnox i Att göra.'
+        : w.state === 'verify' ? 'Kontrollera i Fortnox och avgör den under Skrivningar till Fortnox i Att göra.'
+        : verify ? 'Kontrollera i Fortnox om bokningen finns innan något görs om.' : 'Vänta tills utkorgen har bokfört den.',
       evidence: [{ kind: 'intent', ref: w.id, date: w.date, text: `${w.kind} · ${w.state}`, amountOre: w.amountOre }], view: w.bankTransactionId ? 'bank' : 'underlag' });
   }
 

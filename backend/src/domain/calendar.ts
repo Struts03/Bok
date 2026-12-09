@@ -64,6 +64,10 @@ export function recurringDeadlines(i: { today: string; clientId: string; vatKind
       { uid: `arsred-${end}`, date: a.filing, title: `Årsredovisningen för ${y} ska vara hos Bolagsverket`, remindDays: 14, href: `${k}/arsredovisning`, detail: 'Skicka in den fastställda årsredovisningen med fastställelseintyget.' },
       { uid: `ink2-${end}`, date: ink2Due(end), title: `Inkomstdeklaration 2 för ${y}`, remindDays: 14, href: `${k}/arsredovisning`, detail: 'Sista dag på papper. Digitalt kan ett senare datum gälla.' },
     ];
+    // Ägarens egen deklaration med K10 för kalenderåret. VERIFIERA datumet.
+    if (Number(y) >= 2026 && end.endsWith('-12-31')) {
+      year.push({ uid: `k10-${y}`, date: `${Number(y) + 1}-05-02`, title: `Din deklaration med K10 för ${y}`, remindDays: 14, href: `${k}/k10/${y}`, detail: 'K10 visar gränsbeloppet, utdelningen och det sparade utrymmet. Lämnas med din inkomstdeklaration.' });
+    }
     for (const e of year) if (e.date >= from && e.date <= to) out.push(e);
   }
   return out.sort((a, b) => a.date.localeCompare(b.date));

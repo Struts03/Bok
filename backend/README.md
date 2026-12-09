@@ -23,7 +23,7 @@ npm start              # API på :3000, tolkning och utkorg var 2:a sekund
 ```
 
 ```bash
-npm test               # 228 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik, moms, avstämning, bokslut, årsredovisning, 3:12, skattekonto, lön, Fortnox inkorg och API
+npm test               # 232 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik, moms, avstämning, bokslut, årsredovisning, 3:12, skattekonto, lön, Fortnox inkorg, kalender, K10 och API
 ```
 
 Testerna behöver databasen `bokforing_test` och rollerna `app_owner` (ägare) och `app_user` (appen). Se `test/helpers.ts`.
@@ -199,6 +199,8 @@ Under **Lön eller utdelning** räknar Bok enligt 3:12-reglerna från 2026:
 
 Lön räknas förenklat (kommunalskatt och statlig skatt över brytpunkten, utan grundavdrag och jobbskatteavdrag). Inkomstbasbeloppen och reglerna kommer från sekundära källor och står i en regeltabell i `src/domain/owner.ts`, markerad `VERIFIERA`. Det är beslutsunderlag, inte skatterådgivning.
 
+
+**K10.** Sidan K10 räknar blanketten för inkomståret (från 2026, med de nya 3:12-reglerna): grundbelopp, lönebaserat utrymme på lönerna i räkenskapsåret som slutar året före, sparat och räntebaserat utrymme från uppgifterna ovan, och gränsbeloppet. Utdelningen läses ur utbetalningar från 2898 under året gånger ägarandelen, eller anges för hand. Den delas upp i det som beskattas med 20 %, det som blir inkomst av tjänst och det över 90 inkomstbasbelopp, och det som sparas till nästa år visas. Sidan kan skrivas ut. Sista dag för deklarationen (2 maj, markerat `VERIFIERA`) finns i kalendern. Försäljning av andelar ingår inte.
 ## Skattekonto
 
 Skatteverket har inget öppet API för skattekontot. Därför klistrar man in transaktionerna från e-tjänsten (Skattekonto, markera tabellen och kopiera) på sidan **Skattekonto**. Bok läser datum, text, belopp och saldo, med tab mellan kolumnerna eller mellanslag. Rader som redan finns läses inte in igen.

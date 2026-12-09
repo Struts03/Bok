@@ -20,6 +20,7 @@ import { approveLearnedRules, historyStatus, startHistoryImport } from '../servi
 import { computeVat, vatOverview, vatPeriodDetail } from '../services/vat.js';
 import { openReceivables, receivables } from '../services/receivables.js';
 import { ledgerPayables } from '../services/payables.js';
+import { defaultK10Year, k10Report, saveK10Dividend } from '../services/k10.js';
 import { calendarClient, calendarIcs, calendarStatus, createCalendarFeed, revokeCalendarFeed } from '../services/calendar.js';
 import { closingStatus, startLedgerSync } from '../services/ledger-copy.js';
 import { postYearEnd, saveYearEndDraft, yearEndStatus } from '../services/yearend.js';
@@ -768,6 +769,21 @@ export function buildApp(deps: AppDeps) {
     const a = await forClient(req, reply);
     if (!a) return;
     return ownerAdvice(db, a.clientId);
+  });
+  // K10 för ett inkomstår.
+  app.get('/clients/:clientId/k10', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    const q = z.object({ year: z.coerce.number().int().min(2000).max(2100).optional() }).parse(req.query);
+    return k10Report(db, a.clientId, q.year ?? defaultK10Year(new Date().toISOString().slice(0, 10)));
+  });
+  app.put('/clients/:clientId/k10/:year', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    const year = z.coerce.number().int().min(2000).max(2100).parse((req.params as { year: string }).year);
+    const b = z.object({ dividendOre: z.number().int().min(0).max(100_000_000_000).nullable() }).parse(req.body);
+    await saveK10Dividend(db, a.clientId, year, b.dividendOre, a.u.name);
+    return k10Report(db, a.clientId, year);
   });
   app.put('/clients/:clientId/owner', async (req, reply) => {
     const a = await forClient(req, reply);

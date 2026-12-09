@@ -117,3 +117,33 @@ export function salaryPlan(year: number, profitOre: number, i: OwnerInputs) {
     .sort((a, b) => a - b).map(at);
   return { recommended, reachable, points, affordableOre: affordable, breakpointOre: i.breakpointOre, wageThresholdOre: 8 * ibb };
 }
+
+/** Första inkomståret Boks K10 räknar för. Tidigare år gäller de gamla 3:12-reglerna (förenklingsregel, huvudregel och uppräkning). */
+export const K10_FIRST_YEAR = 2026;
+
+/**
+ * K10 för inkomståret `year`: gränsbeloppet, ägarens utdelning under året och hur den beskattas,
+ * och det sparade utdelningsutrymme som förs till nästa år.
+ * VERIFIERA rutnumren och uppställningen mot Skatteverkets blankett för året; här används beskrivningar.
+ */
+export function k10(year: number, i: { ownershipPct: number; salariesPrevOre: number; ownSalaryPrevOre: number; savedOre: number; interestSpaceOre: number; dividendOre: number; municipalPct: number }) {
+  if (year < K10_FIRST_YEAR) throw new Error(`Boks K10 gäller från inkomståret ${K10_FIRST_YEAR}. För ${year} gäller de tidigare 3:12-reglerna.`);
+  const lim = limit(year, i);
+  const ibb = ibbFor(year - 1);
+  const low = Math.min(i.dividendOre, lim.totalOre);
+  // Över gränsbeloppet: som inkomst av tjänst upp till 90 inkomstbasbelopp för året, resten som kapital.
+  const ibbYear = IBB[year] ?? ibb;
+  const asWork = Math.min(Math.max(0, i.dividendOre - lim.totalOre), 90 * ibbYear);
+  const asCapitalHigh = Math.max(0, i.dividendOre - lim.totalOre - asWork);
+  return {
+    year, limit: lim,
+    dividendOre: i.dividendOre,
+    withinLimitOre: low,
+    taxWithinLimitOre: Math.round(low * DIVIDEND_TAX),
+    asWorkOre: asWork,
+    asCapitalHighOre: asCapitalHigh,
+    /** Ungefärlig skatt på delen som tjänst, med kommunalskatten och utan statlig skatt. */
+    taxAsWorkApproxOre: Math.round(asWork * (i.municipalPct / 100)),
+    savedNextOre: Math.max(0, lim.totalOre - i.dividendOre),
+  };
+}

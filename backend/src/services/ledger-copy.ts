@@ -9,6 +9,7 @@ import type { LedgerPort } from '../ledger/port.js';
 import { ConflictError, NotAllowedError } from './invoices.js';
 import { receivables } from './receivables.js';
 import { ledgerPayables, payablesOutstandingOre } from './payables.js';
+import { loadYear } from './yearend.js';
 import { bankBalanceCheck } from './bank.js';
 import type { Check } from '../domain/closing.js';
 
@@ -90,7 +91,12 @@ export async function closingStatus(db: Db, ledger: LedgerPort, clientId: string
        FROM ledger_rows r JOIN ledger_vouchers v ON v.id = r.voucher_id WHERE v.year_id = $1`, [year.year_id])).rows
       .map((r): LedgerEntry => ({ voucher: r.external_id, date: r.d, account: r.account, debitOre: Number(r.debit_ore), creditOre: Number(r.credit_ore) }));
     const vouchers = (await tx.query('SELECT count(*)::int AS n FROM ledger_vouchers WHERE year_id = $1', [year.year_id])).rows[0].n as number;
-    return { sync, lastDone, year, client, accounts, rows, vouchers };
+    // Året före, för att förklara ingående balanser som inte stämmer.
+    const py = (await tx.query(
+      `SELECT year_id, to_char(from_date,'YYYY-MM-DD') AS from, to_char(to_date,'YYYY-MM-DD') AS to FROM ledger_years
+       WHERE to_date = $1::date - 1`, [year.from])).rows[0];
+    const prev = py ? { from: py.from as string, to: py.to as string, ...(await loadYear(tx, py)) } : null;
+    return { sync, lastDone, year, client, prev, accounts, rows, vouchers };
   });
   if (!data.year) return { sync: data.sync, lastDone: data.lastDone, year: null, review: null };
   // Kundreskontran används om den går att läsa. Annars hoppas den kontrollen över.
@@ -100,6 +106,7 @@ export async function closingStatus(db: Db, ledger: LedgerPort, clientId: string
     year: { from: data.year.from, to: data.year.to }, accounts: data.accounts!, rows: data.rows!, today,
     vatKind: data.client.vat_period as VatPeriodKind, bankAccount: data.client.bank_account,
     receivablesOre: rc?.available ? rc.outstandingOre : null,
+    prev: data.prev ?? null,
     // Bara för innevarande år: listan gäller i dag.
     payablesOre: data.year.to >= today ? ap : null,
   });

@@ -58,6 +58,31 @@ describe('avstämning', () => {
     expect(byTitle['Kundfordringarna stämmer inte med kundreskontran']?.level).toBe('warn');
   });
 
+  it('förklarar ingående balanser som inte stämmer med förra årets utgående', () => {
+    // 2025: IB 1930 50 000, försäljning 20 000 kr ex moms. Resultatet 20 000 kr har inte förts till 2099.
+    const prevAccounts = [{ number: 1930, name: 'Företagskonto', ibOre: 5_000_000 }, { number: 2081, name: 'Aktiekapital', ibOre: -2_500_000 }, { number: 2091, name: 'Balanserad vinst', ibOre: -2_500_000 }];
+    const prevRows: LedgerEntry[] = [{ voucher: '2025:A1', date: '2025-05-01', account: 1930, debitOre: 2_500_000, creditOre: 0 },
+      { voucher: '2025:A1', date: '2025-05-01', account: 3001, debitOre: 0, creditOre: 2_000_000 }, { voucher: '2025:A1', date: '2025-05-01', account: 2611, debitOre: 0, creditOre: 500_000 }];
+    const prev = { from: '2025-01-01', to: '2025-12-31', accounts: prevAccounts, rows: prevRows };
+    const ib = (o: Record<number, number>) => [1930, 2081, 2091, 2611].map((n) => ({ number: n, name: String(n), ibOre: o[n] ?? 0 }));
+    // Bara resultatet saknas.
+    let r = closingReview({ ...input, rows: [], accounts: ib({ 1930: 7_500_000, 2081: -2_500_000, 2091: -2_500_000, 2611: -500_000 }), prev });
+    expect(r.checks.find((c) => c.level === 'fail')).toMatchObject({ title: 'Resultatet för 2025 är inte överfört till eget kapital' });
+    // Ingående moms på 2611 hämtades före momsredovisningen: kontot skiljer.
+    r = closingReview({ ...input, rows: [], accounts: ib({ 1930: 7_500_000, 2081: -2_500_000, 2091: -2_500_000, 2611: 0 }), prev });
+    const f = r.checks.find((c) => c.title.startsWith('De ingående balanserna stämmer inte'))!;
+    expect(f.detail).toMatch(/^1 konto skiljer\. 2611 2611: utgående 2025 −5\s000 kr, ingående nu 0 kr/);
+  });
+
+  it('momsen: ingående balans och momsperiod', () => {
+    const acc = [...accounts, { number: 2611, name: 'Utgående moms', ibOre: -300_000 }, { number: 2081, name: 'Aktiekapital', ibOre: -2_200_000 }].filter((a, k, all) => all.findIndex((b) => b.number === a.number) === k);
+    const rows = entries(vouchers).filter((x) => x.voucher !== '2026:A1');
+    const r = closingReview({ ...input, accounts: acc, rows });
+    const v = r.checks.find((c) => c.title.startsWith('Momsen för kvartal 1'))!;
+    expect(v.detail).toMatch(/3\s000 kr ingående balans/);
+    expect(v.detail).toMatch(/Ingen moms har förts till 2650 i år/);
+  });
+
   it('leverantörsskulderna mot leverantörsreskontran', () => {
     const withAp = [...input.rows,
       { voucher: '2026:L1', date: '2026-06-01', account: 5410, debitOre: 400_000, creditOre: 0 },

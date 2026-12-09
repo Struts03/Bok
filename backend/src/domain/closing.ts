@@ -60,9 +60,32 @@ export interface ClosingInput {
   receivablesOre?: number | null;
   /** Obetalt på bokförda leverantörsfakturor enligt leverantörsreskontran, eller null. */
   payablesOre?: number | null;
+  /** Föregående räkenskapsår i kopian, för att förklara ingående balanser som inte stämmer. */
+  prev?: { from: string; to: string; accounts: AccountInfo[]; rows: LedgerEntry[] } | null;
+}
+
+/**
+ * Varför ingående balanser inte går jämnt ut: förra årets utgående saldon per konto mot årets ingående,
+ * och förra årets resultat. Saldon debet positivt.
+ */
+export function openingDiagnosis(prev: NonNullable<ClosingInput['prev']>, accounts: AccountInfo[]) {
+  const ub = balances(prev.accounts, prev.rows, prev.to);
+  const ib = new Map(accounts.filter((a) => isBalance(a.number)).map((a) => [a.number, a.ibOre ?? 0]));
+  const names = new Map([...prev.accounts, ...accounts].map((a) => [a.number, a.name]));
+  const diffs: Array<{ account: number; name: string; closingOre: number; openingOre: number }> = [];
+  for (const a of new Set([...ub.keys(), ...ib.keys()])) {
+    if (!isBalance(a)) continue;
+    const c = ub.get(a) ?? 0;
+    const o = ib.get(a) ?? 0;
+    if (c !== o) diffs.push({ account: a, name: names.get(a) ?? '', closingOre: c, openingOre: o });
+  }
+  // Resultatkontona förra året. Vinst blir ett överskott på balanskontona tills den bokförs på 2099.
+  const profit = -prev.rows.filter((r) => r.account >= 3000 && r.account <= 8999).reduce((s, r) => s + r.debitOre - r.creditOre, 0);
+  return { diffs: diffs.sort((x, y) => x.account - y.account), profitOre: profit };
 }
 
 const krFmt = new Intl.NumberFormat('sv-SE', { maximumFractionDigits: 0 });
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 /** Hela kronor, ören stryks som i resten av Bok. */
 const kr = (ore: number) => `${krFmt.format(Math.trunc(ore / 100))} kr`;
 
@@ -85,9 +108,20 @@ export function closingReview(i: ClosingInput) {
     checks.push({ level: 'warn', title: 'Ingående balanser saknas', detail: 'Fortnox angav inga ingående balanser, så saldona på balanskontona börjar på noll.' });
   } else {
     const ib = balanceAccounts.reduce((s, a) => s + (a.ibOre ?? 0), 0);
-    checks.push(ib === 0
-      ? { level: 'ok', title: 'Ingående balanser går jämnt ut' }
-      : { level: 'fail', title: 'Föregående år ser inte avslutat ut', detail: `De ingående balanserna skiljer ${kr(ib)}. Föregående års resultat är troligen inte överfört till eget kapital (2099), eller så är bokslutet inte klart.` });
+    if (ib === 0) checks.push({ level: 'ok', title: 'Ingående balanser går jämnt ut' });
+    else if (!i.prev) {
+      checks.push({ level: 'fail', title: 'Föregående år ser inte avslutat ut', detail: `De ingående balanserna skiljer ${kr(ib)}. Föregående års resultat är troligen inte överfört till eget kapital (2099), eller så är bokslutet inte klart.` });
+    } else {
+      const d = openingDiagnosis(i.prev, i.accounts);
+      const y = i.prev.to.slice(0, 4);
+      const list = d.diffs.slice(0, 6).map((x) => `${x.account} ${x.name}: utgående ${y} ${kr(x.closingOre)}, ingående nu ${kr(x.openingOre)}`).join('. ');
+      const onlyResult = Math.abs(ib - d.profitOre) <= 100 && d.diffs.every((x) => x.account === 2099 || x.account === 2098);
+      checks.push(onlyResult
+        ? { level: 'fail', title: `Resultatet för ${y} är inte överfört till eget kapital`, detail: `Skillnaden i de ingående balanserna, ${kr(ib)}, är precis resultatet för ${y}. Det ska stå på 2099 Årets resultat. Är bokslutet för ${y} klart: bokför årets resultat på 2099 i ${y} och uppdatera sedan de ingående balanserna i Fortnox.` }
+        : d.diffs.length
+          ? { level: 'fail', title: `De ingående balanserna stämmer inte med ${y}s utgående`, detail: `${plural(d.diffs.length, 'konto skiljer', 'konton skiljer')}. ${list}${d.diffs.length > 6 ? ' …' : ''}. Troligen har något bokförts i ${y} efter att de ingående balanserna hämtades, till exempel bokslutet. Uppdatera de ingående balanserna i Fortnox från föregående år.` }
+          : { level: 'fail', title: 'Föregående år ser inte avslutat ut', detail: `De ingående balanserna skiljer ${kr(ib)}, men varje konto stämmer med ${y}s utgående saldo. Resultatet för ${y} är ${kr(d.profitOre)}. Kontrollera att bokslutet för ${y} är bokfört.` });
+    }
   }
 
   // 3. Banken får inte vara negativ.
@@ -96,6 +130,9 @@ export function closingReview(i: ClosingInput) {
 
   // 4. Momsen: efter varje avslutad period ska momskontona vara omförda till 2650.
   let prevLeft = 0;
+  const vatIb = i.accounts.filter((a) => isVatAccount(a.number)).reduce((s, a) => s + (a.ibOre ?? 0), 0);
+  const any2650 = i.rows.some((r) => r.account === 2650);
+  let hinted = false;
   for (const p of closedVatPeriods(i.vatKind, i.year.from, i.year.to, i.today)) {
     const left = sum(balances(i.accounts, i.rows, p.end), 2610, 2649);
     const same = left === prevLeft;
@@ -107,8 +144,11 @@ export function closingReview(i: ClosingInput) {
     checks.push({
       level: late ? 'fail' : 'warn',
       title: late ? `Momsen för ${p.label} är inte redovisad i bokföringen` : `Momsen för ${p.label} ska redovisas senast ${p.deadline}`,
-      detail: `${kr(Math.abs(left))} står kvar på momskontona 2610–2649. Gör momsredovisningen i Fortnox, så förs momsen över till 2650.`,
+      detail: `${kr(Math.abs(left))} står kvar på momskontona 2610–2649. Gör momsredovisningen i Fortnox, så förs momsen över till 2650.`
+        + (!hinted && vatIb !== 0 ? ` Av det är ${kr(Math.abs(vatIb))} ingående balans, alltså moms från förra året som aldrig förts till 2650.` : '')
+        + (!hinted && !any2650 && i.vatKind !== 'year' ? ` Ingen moms har förts till 2650 i år. Redovisar bolaget momsen en gång per år, ändra det under Inställningar.` : ''),
     });
+    hinted = true;
   }
   const vat2650 = bal.get(2650) ?? 0;
   if (vat2650 < 0) checks.push({ level: 'info', title: `Moms att betala: ${kr(-vat2650)} (2650)`, detail: 'Den försvinner från 2650 när Skatteverket drar den från skattekontot och det bokförs.' });

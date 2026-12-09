@@ -20,6 +20,8 @@ export interface CustomerInvoice {
   sent: boolean;
   /** Dagen den blev helt betald, om den är det. */
   paidDate: string | null;
+  /** OCR-numret kunden betalar med, om fakturan har ett. */
+  ocr?: string | null;
 }
 
 export interface LedgerYear { id: string; from: string; to: string }
@@ -61,10 +63,20 @@ export interface SupplierPaymentPayload {
   bankAccount: number;
 }
 
+/** Inbetalning från en kund på en kundfaktura i huvudboken, till bankkontot. */
+export interface CustomerPaymentPayload {
+  /** Kundfakturans nummer i huvudboken (Fortnox DocumentNumber). */
+  invoiceNumber: string;
+  amountOre: Ore;
+  paymentDate: string;
+  bankAccount: number;
+}
+
 export type LedgerRef =
   | { kind: 'supplier_invoice'; givenNumber: string; supplierNo: string }
   | { kind: 'voucher'; series: string; number: number; year: number }
-  | { kind: 'supplier_payment'; number: string; invoiceRef: string };
+  | { kind: 'supplier_payment'; number: string; invoiceRef: string }
+  | { kind: 'customer_payment'; number: string; invoiceNumber: string };
 
 export interface FileToAttach {
   filename: string;
@@ -123,6 +135,12 @@ export interface LedgerPort {
   yearVouchers?(year: LedgerYear, known: Set<string>, onProgress?: (n: number) => void): Promise<HistoryVoucher[]>;
   /** Obetalda kundfakturor och de som betalats sedan paidSince. Valfri. Kräver behörigheten invoice i Fortnox. */
   customerInvoices?(paidSince: string): Promise<{ unpaid: CustomerInvoice[]; paid: CustomerInvoice[] }>;
+  /** Registrerar en inbetalning på en kundfaktura. Valfri, liksom de två nedan. Inte idempotent: en gång per marker. */
+  createCustomerPayment?(p: CustomerPaymentPayload, marker: string): Promise<LedgerRef>;
+  /** Letar efter en registrerad inbetalning på fakturan med samma belopp och datum. */
+  findCustomerPayment?(p: CustomerPaymentPayload, marker: string): Promise<LedgerRef | null>;
+  /** Bokför inbetalningen. Idempotent. */
+  bookkeepCustomerPayment?(ref: LedgerRef): Promise<void>;
   /** Alla verifikationsrader med transaktionsdatum i perioden, oavsett typ. Valfri. Används för momsen. */
   periodRows?(from: string, to: string, onProgress?: (n: number) => void): Promise<Array<{ account: number; debitOre: number; creditOre: number }>>;
 }

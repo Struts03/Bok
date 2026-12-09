@@ -7,6 +7,7 @@ import {
   type LedgerRef,
   type SupplierInvoicePayload,
   type SupplierPaymentPayload,
+  type CustomerPaymentPayload,
   type CustomerInvoice,
   type LedgerAccount,
   type LedgerYear,
@@ -27,7 +28,8 @@ function rows(lines: VoucherLine[]) {
 
 interface FxSupplier { SupplierNumber: string; OrganisationNumber?: string; Name?: string }
 interface FxRow { Account?: number | string; Debit?: number | string; Credit?: number | string; Removed?: boolean }
-interface FxInvoice { DocumentNumber: string | number; CustomerName?: string; InvoiceDate?: string; DueDate?: string; Currency?: string; Total?: number | string; Balance?: number | string; Sent?: boolean; Cancelled?: boolean; FinalPayDate?: string | null }
+interface FxInvoice { DocumentNumber: string | number; CustomerName?: string; InvoiceDate?: string; DueDate?: string; Currency?: string; Total?: number | string; Balance?: number | string; Sent?: boolean; Cancelled?: boolean; FinalPayDate?: string | null; OCR?: string | null }
+interface FxInvoicePayment { Number: string | number; InvoiceNumber?: string | number; Amount?: number | string; PaymentDate?: string; Booked?: boolean }
 interface FxVoucherItem { VoucherSeries: string; VoucherNumber: number | string; Year: number | string; Description?: string; TransactionDate?: string; ReferenceType?: string; VoucherRows?: FxRow[] }
 interface FxHistoryInvoice {
   GivenNumber: string | number; SupplierNumber: string | number; SupplierName?: string; InvoiceDate?: string;
@@ -202,8 +204,33 @@ export class FortnoxLedger implements LedgerPort {
     await this.http.put(PATHS.supplierInvoicePaymentBookkeep(ref.number));
   }
 
+  async createCustomerPayment(p: CustomerPaymentPayload): Promise<LedgerRef> {
+    const mode = await this.modeOfPaymentFor(p.bankAccount);
+    const r = await this.http.post<{ InvoicePayment: FxInvoicePayment }>(PATHS.invoicePayments, {
+      InvoicePayment: { InvoiceNumber: Number(p.invoiceNumber), Amount: kr(p.amountOre), PaymentDate: p.paymentDate, ModeOfPayment: mode },
+    });
+    return { kind: 'customer_payment', number: String(r.InvoicePayment.Number), invoiceNumber: p.invoiceNumber };
+  }
+
+  async findCustomerPayment(p: CustomerPaymentPayload): Promise<LedgerRef | null> {
+    // Som för leverantörsbetalningar: samma faktura, belopp och datum räknas som vår inbetalning.
+    const q = new URLSearchParams({ invoicenumber: p.invoiceNumber, limit: '500' });
+    const r = await this.http.get<{ InvoicePayments?: FxInvoicePayment[] }>(`${PATHS.invoicePayments}?${q}`);
+    const hit = (r.InvoicePayments ?? []).find(
+      (x) => String(x.InvoiceNumber) === p.invoiceNumber && ore(x.Amount ?? 0) === p.amountOre && (x.PaymentDate ?? '') === p.paymentDate,
+    );
+    return hit ? { kind: 'customer_payment', number: String(hit.Number), invoiceNumber: p.invoiceNumber } : null;
+  }
+
+  async bookkeepCustomerPayment(ref: LedgerRef): Promise<void> {
+    if (ref.kind !== 'customer_payment') throw new Error('Fel typ av referens');
+    const cur = await this.http.get<{ InvoicePayment: FxInvoicePayment }>(PATHS.invoicePayment(ref.number));
+    if (cur.InvoicePayment.Booked) return;
+    await this.http.put(PATHS.invoicePaymentBookkeep(ref.number));
+  }
+
   async attachFile(ref: LedgerRef, file: FileToAttach): Promise<void> {
-    if (ref.kind === 'supplier_payment') return; // Betalningen har inget eget underlag; kontoutdraget räcker.
+    if (ref.kind === 'supplier_payment' || ref.kind === 'customer_payment') return; // Betalningen har inget eget underlag; kontoutdraget räcker.
     const form = new FormData();
     form.append('file', new Blob([new Uint8Array(file.bytes)], { type: file.mime }), file.filename);
     const up = await this.http.upload<{ File: { Id: string } }>(PATHS.inbox, form);
@@ -333,7 +360,7 @@ export class FortnoxLedger implements LedgerPort {
     };
     const map = (x: FxInvoice): CustomerInvoice => ({
       number: String(x.DocumentNumber), customer: x.CustomerName ?? '', date: String(x.InvoiceDate ?? ''), dueDate: String(x.DueDate ?? x.InvoiceDate ?? ''),
-      currency: x.Currency ?? 'SEK', totalOre: ore(x.Total ?? 0), balanceOre: ore(x.Balance ?? 0), sent: !!x.Sent, paidDate: x.FinalPayDate || null,
+      currency: x.Currency ?? 'SEK', totalOre: ore(x.Total ?? 0), balanceOre: ore(x.Balance ?? 0), sent: !!x.Sent, paidDate: x.FinalPayDate || null, ocr: x.OCR || null,
     });
     const unpaid = (await list({ filter: 'unpaid' }, 20)).map(map);
     // Betalda: fakturadatum sedan paidSince räcker för betaltiden. Max 1000 st.

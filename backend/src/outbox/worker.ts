@@ -6,6 +6,7 @@ import {
   type LedgerRef,
   type SupplierInvoicePayload,
   type SupplierPaymentPayload,
+  type CustomerPaymentPayload,
   type VoucherPayload,
 } from '../ledger/port.js';
 import type { DocumentStore } from '../storage/documents.js';
@@ -28,6 +29,8 @@ export interface IntentPayload {
   voucher?: VoucherPayload;
   /** Betalning av en leverantörsfaktura vi själva bokfört. invoiceId är vår faktura. */
   supplierPayment?: SupplierPaymentPayload & { invoiceId: string };
+  /** Inbetalning på en kundfaktura i huvudboken. */
+  customerPayment?: CustomerPaymentPayload;
   documentId?: string;
 }
 
@@ -44,7 +47,7 @@ export interface WorkerOptions {
 const DEFAULTS: WorkerOptions = { leaseMs: 120_000, reconcileGraceMs: 30_000, reconcileBeforeResend: 2, maxSendAttempts: 3, actor: 'utkorg' };
 
 type Row = {
-  id: string; client_id: string; invoice_id: string | null; bank_transaction_id: string | null; marker: string; kind: 'supplier_invoice' | 'voucher' | 'supplier_payment';
+  id: string; client_id: string; invoice_id: string | null; bank_transaction_id: string | null; marker: string; kind: 'supplier_invoice' | 'voucher' | 'supplier_payment' | 'customer_payment';
   payload: IntentPayload; state: string; send_attempts: number; reconcile_attempts: number; ledger_ref: LedgerRef | null;
   file_attached: boolean; state_changed_at: Date;
 };
@@ -153,6 +156,10 @@ export class OutboxWorker {
         ref = await ledger.createSupplierInvoice(p, supplierNo, row.marker);
       } else if (row.kind === 'supplier_payment') {
         ref = await ledger.createSupplierPayment(row.payload.supplierPayment!, row.marker);
+      } else if (row.kind === 'customer_payment') {
+        if (!ledger.createCustomerPayment) throw new LedgerRejected('Huvudboken kan inte registrera inbetalningar på kundfakturor');
+        // Fortnox egen bankkoppling kan redan ha prickat av fakturan: registrera den inte två gånger.
+        ref = (await ledger.findCustomerPayment?.(row.payload.customerPayment!, row.marker)) ?? (await ledger.createCustomerPayment(row.payload.customerPayment!, row.marker));
       } else {
         ref = await ledger.createVoucher(row.payload.voucher!, row.marker);
       }
@@ -187,6 +194,9 @@ export class OutboxWorker {
         found = await ledger.findSupplierInvoice(p, supplierNo, row.marker);
       } else if (row.kind === 'supplier_payment') {
         found = await ledger.findSupplierPayment(row.payload.supplierPayment!, row.marker);
+      } else if (row.kind === 'customer_payment') {
+        if (!ledger.findCustomerPayment) throw new LedgerRejected('Huvudboken kan inte söka inbetalningar på kundfakturor');
+        found = await ledger.findCustomerPayment(row.payload.customerPayment!, row.marker);
       } else {
         found = await ledger.findVoucher(row.payload.voucher!, row.marker);
       }
@@ -212,6 +222,7 @@ export class OutboxWorker {
     try {
       if (ref.kind === 'supplier_invoice') await ledger.bookkeepSupplierInvoice(ref);
       if (ref.kind === 'supplier_payment') await ledger.bookkeepSupplierPayment(ref);
+      if (ref.kind === 'customer_payment') await ledger.bookkeepCustomerPayment?.(ref);
       let attached = row.file_attached;
       if (!attached && row.payload.documentId) {
         const doc = await this.tx(row.client_id, async (tx) =>

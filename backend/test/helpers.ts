@@ -17,6 +17,7 @@ import {
   type LedgerRef,
   type SupplierInvoicePayload,
   type SupplierPaymentPayload,
+  type CustomerPaymentPayload,
   type SupplierRef,
   type VoucherPayload,
 } from '../src/ledger/port.js';
@@ -144,6 +145,38 @@ export class FakeLedger implements LedgerPort {
   async findVoucher(p: VoucherPayload, marker: string) {
     const v = this.vouchers.find((x) => x.series === p.series && x.description.includes(marker));
     return v ? { kind: 'voucher' as const, series: v.series, number: v.number, year: 2026 } : null;
+  }
+
+  /** Inbetalningar på kundfakturor. */
+  customerPayments: Array<{ number: string; invoiceNumber: string; amountOre: number; date: string; booked: boolean }> = [];
+  failNextCustomerPayment = false;
+  async createCustomerPayment(p: CustomerPaymentPayload): Promise<LedgerRef> {
+    const fail = this.failNextCustomerPayment;
+    this.failNextCustomerPayment = false;
+    const number = String(this.customerPayments.length + 1);
+    this.customerPayments.push({ number, invoiceNumber: p.invoiceNumber, amountOre: p.amountOre, date: p.paymentDate, booked: false });
+    const inv = this.customers.unpaid.find((x) => x.number === p.invoiceNumber);
+    if (inv) {
+      inv.balanceOre -= p.amountOre;
+      if (inv.balanceOre <= 0) {
+        this.customers.unpaid.splice(this.customers.unpaid.indexOf(inv), 1);
+        this.customers.paid.push({ ...inv, balanceOre: 0, paidDate: p.paymentDate });
+      }
+    }
+    if (fail) throw new LedgerUncertain('Timeout efter att inbetalningen registrerats');
+    return { kind: 'customer_payment', number, invoiceNumber: p.invoiceNumber };
+  }
+  async findCustomerPayment(p: CustomerPaymentPayload) {
+    const hit = this.customerPayments.find((x) => x.invoiceNumber === p.invoiceNumber && x.amountOre === p.amountOre && x.date === p.paymentDate);
+    return hit ? { kind: 'customer_payment' as const, number: hit.number, invoiceNumber: hit.invoiceNumber } : null;
+  }
+  async bookkeepCustomerPayment(ref: LedgerRef) {
+    if (ref.kind !== 'customer_payment') throw new Error('fel typ');
+    const p = this.customerPayments.find((x) => x.number === ref.number)!;
+    if (!p.booked) {
+      p.booked = true;
+      
+    }
   }
 
   async createSupplierPayment(p: SupplierPaymentPayload): Promise<LedgerRef> {

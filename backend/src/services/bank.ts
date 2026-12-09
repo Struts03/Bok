@@ -11,6 +11,7 @@ import type { VoucherLine } from '../domain/types.js';
 import { assertBalanced } from '../domain/voucher.js';
 import { audit, withClients, type Db, type Tx } from '../db/pool.js';
 import type { IntentPayload } from '../outbox/worker.js';
+import type { OpenReceivable } from '../domain/bank.js';
 import { assertCard, cardLabel } from './cards.js';
 import { ConflictError, NotAllowedError, newMarker } from './invoices.js';
 import { SOLO_MIN_HISTORY } from './rules.js';
@@ -21,7 +22,7 @@ const kr = new Intl.NumberFormat('sv-SE', { minimumFractionDigits: 2, maximumFra
 /* ---------- Import ---------- */
 
 /** Läser in ett kontoutdrag: företagskontots, eller ett kreditkorts när cardId anges. */
-export async function importStatement(db: Db, user: Actor, clientId: string, f: { filename: string; bytes: Buffer }, opts: { lockedThrough?: string | null; today?: string; cardId?: string | null } = {}) {
+export async function importStatement(db: Db, user: Actor, clientId: string, f: { filename: string; bytes: Buffer }, opts: { lockedThrough?: string | null; today?: string; cardId?: string | null; receivables?: OpenReceivable[] } = {}) {
   let parsed;
   try {
     parsed = parseStatement(f.bytes);
@@ -59,16 +60,16 @@ export async function importStatement(db: Db, user: Actor, clientId: string, f: 
 
 /* ---------- Matchning ---------- */
 
-export interface ReconcileSummary { payments: number; receipts: number; rules: number; cardPayments: number; questions: number; review: number }
+export interface ReconcileSummary { payments: number; receipts: number; rules: number; cardPayments: number; questions: number; review: number; customerPayments: number }
 
 /**
  * Går igenom öppna bankrader och gör det som går utan människa. Körs efter import och
  * regelbundet, så att ett kvitto som kommer in senare kopplas till sin bankrad.
  * Rader som en människa har avgjort rörs inte.
  */
-export async function reconcileBank(db: Db, clientId: string, actor: string, opts: { lockedThrough?: string | null; today?: string } = {}): Promise<ReconcileSummary> {
+export async function reconcileBank(db: Db, clientId: string, actor: string, opts: { lockedThrough?: string | null; today?: string; receivables?: OpenReceivable[] } = {}): Promise<ReconcileSummary> {
   const today = opts.today ?? new Date().toISOString().slice(0, 10);
-  const sum: ReconcileSummary = { payments: 0, receipts: 0, rules: 0, cardPayments: 0, questions: 0, review: 0 };
+  const sum: ReconcileSummary = { payments: 0, receipts: 0, rules: 0, cardPayments: 0, questions: 0, review: 0, customerPayments: 0 };
   await withClients(db, [clientId], async (tx) => {
     const client = (await tx.query('SELECT * FROM clients WHERE id = $1', [clientId])).rows[0];
     if (!client) return;
@@ -133,6 +134,7 @@ export async function reconcileBank(db: Db, clientId: string, actor: string, opt
       id: r.id, pattern: r.pattern, direction: r.direction, account: r.account, vatRate: Number(r.vat_rate), mode: r.mode, approved: r.approved_by != null,
     }));
     const rulesById = new Map(rules.map((r) => [r.id, r]));
+    const receivables = await openReceivablesAfterPending(tx, opts.receivables ?? []);
 
     for (const row of rows) {
       const line: BankLine = { date: row.date, amountOre: Number(row.amount_ore), text: row.text, reference: row.reference ?? undefined };
@@ -141,7 +143,7 @@ export async function reconcileBank(db: Db, clientId: string, actor: string, opt
       const sourceAccount: number = card ? card.account : client.bank_account;
       const m = matchBankLine(line, card
         ? { payables: [], receipts: receipts.filter((r) => r.cardId === card.id), rules, cardId: card.id, cardPaymentsMade: await paymentsTo(card.id) }
-        : { payables, receipts: receipts.filter((r) => onBank(r.cardId)), rules, cardsToPay });
+        : { payables, receipts: receipts.filter((r) => onBank(r.cardId)), rules, cardsToPay, receivables });
       const set = (status: string, extra: { invoiceId?: string; ruleId?: string } = {}) => tx.query(
         `UPDATE bank_transactions SET status = $2, match = $3, invoice_id = coalesce($4, invoice_id), bank_rule_id = coalesce($5, bank_rule_id), version = version + 1
          WHERE id = $1 AND (status <> $2 OR match IS DISTINCT FROM $3::jsonb OR $4::uuid IS NOT NULL)`,
@@ -157,6 +159,15 @@ export async function reconcileBank(db: Db, clientId: string, actor: string, opt
         await closeQuestion(tx, clientId, row.id, 'Betalningen hörde till en faktura som redan var bokförd.', null);
         await audit(tx, { clientId, actor, entity: 'bank_transaction', entityId: row.id, action: 'matched_payment', data: { invoiceId: p.invoiceId, why: m.why } });
         sum.payments++;
+        continue;
+      }
+      if (m.kind === 'customer_payment' && m.sure && !card && !locked) {
+        const r = receivables.find((x) => x.number === m.invoiceNumber)!;
+        receivables.splice(receivables.indexOf(r), 1);
+        await set('planned');
+        await planCustomerPayment(tx, clientId, row.id, r.number, line, client.bank_account, null);
+        await audit(tx, { clientId, actor, entity: 'bank_transaction', entityId: row.id, action: 'matched_customer_payment', data: { invoiceNumber: r.number, why: m.why } });
+        sum.customerPayments++;
         continue;
       }
       if (m.kind === 'receipt' && m.sure) {
@@ -243,13 +254,31 @@ async function planPayment(tx: Tx, clientId: string, bankTxId: string, p: OpenPa
   return insertIntent(tx, clientId, bankTxId, 'supplier_payment', payload, approvedBy);
 }
 
+/**
+ * Kundfakturor med det som återstår efter inbetalningar som Bok planerat men som ännu inte
+ * är bokförda i Fortnox. Fakturor som är helt betalda på det sättet tas bort.
+ */
+async function openReceivablesAfterPending(tx: Tx, open: OpenReceivable[]) {
+  if (!open.length) return [];
+  const pending = (await tx.query(
+    `SELECT payload->'customerPayment'->>'invoiceNumber' AS n, sum((payload->'customerPayment'->>'amountOre')::bigint)::bigint AS s
+     FROM booking_intents WHERE kind = 'customer_payment' AND state NOT IN ('booked','failed') GROUP BY 1`)).rows;
+  const left = new Map(pending.map((r) => [r.n as string, Number(r.s)]));
+  return open.map((r) => ({ ...r, balanceOre: r.balanceOre - (left.get(r.number) ?? 0) })).filter((r) => r.balanceOre > 0);
+}
+
+async function planCustomerPayment(tx: Tx, clientId: string, bankTxId: string, invoiceNumber: string, l: BankLine, bankAccount: number, approvedBy: string | null) {
+  const payload: IntentPayload = { customerPayment: { invoiceNumber, amountOre: l.amountOre, paymentDate: l.date, bankAccount } };
+  return insertIntent(tx, clientId, bankTxId, 'customer_payment', payload, approvedBy);
+}
+
 async function planVoucher(tx: Tx, clientId: string, bankTxId: string, l: BankLine, lines: VoucherLine[], series: string, description: string, approvedBy: string | null) {
   assertBalanced(lines);
   const payload: IntentPayload = { voucher: { series, transactionDate: l.date, description: description.slice(0, 200), lines } };
   return insertIntent(tx, clientId, bankTxId, 'voucher', payload, approvedBy);
 }
 
-async function insertIntent(tx: Tx, clientId: string, bankTxId: string, kind: 'voucher' | 'supplier_payment', payload: IntentPayload, approvedBy: string | null) {
+async function insertIntent(tx: Tx, clientId: string, bankTxId: string, kind: 'voucher' | 'supplier_payment' | 'customer_payment', payload: IntentPayload, approvedBy: string | null) {
   const marker = newMarker();
   try {
     const r = await tx.query(
@@ -269,9 +298,10 @@ async function insertIntent(tx: Tx, clientId: string, bankTxId: string, kind: 'v
 export type BankDecision =
   | { action: 'book'; account: number; vatRate: number; note?: string }
   | { action: 'match'; invoiceId: string }
+  | { action: 'customer_payment'; invoiceNumber: string }
   | { action: 'ignore'; note: string };
 
-export async function decideBankTransaction(db: Db, user: Actor, clientId: string, id: string, expectedVersion: number, d: BankDecision, opts: { lockedThrough?: string | null } = {}) {
+export async function decideBankTransaction(db: Db, user: Actor, clientId: string, id: string, expectedVersion: number, d: BankDecision, opts: { lockedThrough?: string | null; receivables?: OpenReceivable[] } = {}) {
   return withClients(db, [clientId], async (tx) => {
     const row = (await tx.query(
       `SELECT *, to_char(booking_date,'YYYY-MM-DD') AS date FROM bank_transactions WHERE id = $1 FOR UPDATE`, [id],
@@ -301,6 +331,15 @@ export async function decideBankTransaction(db: Db, user: Actor, clientId: strin
       }
       await done('planned', { note: d.note });
       await planVoucher(tx, clientId, id, line, lines, client.receipt_series, `${card ? cardLabel(card) : 'Bank'}: ${line.text}`, user.id);
+    } else if (d.action === 'customer_payment') {
+      if (card || line.amountOre <= 0) throw new NotAllowedError('Bara en inbetalning till företagskontot kan kopplas till en kundfaktura');
+      const open = await openReceivablesAfterPending(tx, opts.receivables ?? []);
+      const inv = open.find((r) => r.number === d.invoiceNumber);
+      if (!inv) throw new NotAllowedError(`Faktura ${d.invoiceNumber} är inte obetald i Fortnox`);
+      if (line.amountOre > inv.balanceOre) throw new NotAllowedError(`Inbetalningen är större än det som återstår på faktura ${inv.number} (${kr.format(inv.balanceOre / 100)} kr). Bokför överskottet för sig.`);
+      await done('planned');
+      await tx.query('UPDATE bank_transactions SET match = $2 WHERE id = $1', [id, JSON.stringify({ kind: 'customer_payment', invoiceNumber: inv.number, sure: true, why: `Faktura ${inv.number}, ${inv.customer}` })]);
+      await planCustomerPayment(tx, clientId, id, inv.number, line, sourceAccount, user.id);
     } else {
       const inv = (await tx.query(
         `SELECT i.*, to_char(i.invoice_date,'YYYY-MM-DD') AS invoice_date, bi.ledger_ref->>'givenNumber' AS ledger_ref
@@ -450,10 +489,18 @@ export async function bankOverview(db: Db, clientId: string, filter: 'open' | 'a
 }
 
 /** Öppna fakturor och kvitton med samma belopp, för att koppla en bankrad för hand. */
-export async function matchCandidates(db: Db, clientId: string, bankTxId: string) {
+export async function matchCandidates(db: Db, clientId: string, bankTxId: string, open: OpenReceivable[] = []) {
   return withClients(db, [clientId], async (tx) => {
     const b = (await tx.query('SELECT amount_ore, card_id FROM bank_transactions WHERE id = $1', [bankTxId])).rows[0];
     if (!b) throw new NotAllowedError('Bankraden finns inte');
+    // Inbetalning: obetalda kundfakturor där beloppet ryms, samma belopp först.
+    if (Number(b.amount_ore) > 0) {
+      if (b.card_id) return [];
+      const amount = Number(b.amount_ore);
+      return (await openReceivablesAfterPending(tx, open)).filter((r) => r.balanceOre >= amount)
+        .sort((x, y) => Number(x.balanceOre !== amount) - Number(y.balanceOre !== amount) || x.dueDate.localeCompare(y.dueDate)).slice(0, 30)
+        .map((r) => ({ id: r.number, kind: 'customer_invoice', supplier_name: r.customer, invoice_no: r.number, total_ore: r.balanceOre, invoice_date: r.dueDate, status: 'unpaid' }));
+    }
     const client = (await tx.query('SELECT bank_account, company_card_account FROM clients WHERE id = $1', [clientId])).rows[0];
     return (await tx.query(
       `SELECT i.id, i.kind, i.supplier_name, i.invoice_no, i.total_ore, to_char(i.invoice_date,'YYYY-MM-DD') AS invoice_date, i.status, i.paid_with, i.card_id

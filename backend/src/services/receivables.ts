@@ -1,7 +1,7 @@
 /**
  * Kundfakturor: vad som är obetalt, vad som är förfallet och hur fort kunderna brukar betala.
  * Läses direkt från huvudboken och sparas en kort stund, så att startsidan inte belastar Fortnox.
- * Inget skrivs: inbetalningar prickas av i Fortnox (bankkopplingen gör det ofta själv via OCR).
+ * Inbetalningar från banken prickas av via bankmatchningen (openReceivables nedan).
  */
 import { withClients, type Db } from '../db/pool.js';
 import { LedgerRejected, type CustomerInvoice, type LedgerPort } from '../ledger/port.js';
@@ -76,4 +76,21 @@ export async function receivables(db: Db, ledger: LedgerPort, clientId: string, 
   }
   cache.set(clientId, { at: Date.now(), value });
   return value;
+}
+
+/**
+ * Obetalda kundfakturor i kronor, för bankmatchningen. Läses färskt varje gång, så att en faktura
+ * som redan prickats av i Fortnox inte matchas igen. Utan behörighet eller vid fel: ingen lista.
+ */
+export async function openReceivables(db: Db, ledger: LedgerPort, clientId: string): Promise<import('../domain/bank.js').OpenReceivable[]> {
+  if (!ledger.customerInvoices || !ledger.createCustomerPayment) return [];
+  const scopes = await withClients(db, [clientId], async (tx) => (await tx.query('SELECT scopes FROM ledger_connections WHERE client_id = $1', [clientId])).rows[0]?.scopes as string | null | undefined);
+  if (scopes && !scopes.split(/[\s,]+/).includes('invoice')) return [];
+  try {
+    const { unpaid } = await ledger.customerInvoices(new Date().toISOString().slice(0, 10));
+    return unpaid.filter((x) => x.currency === 'SEK' && x.balanceOre > 0)
+      .map((x) => ({ number: x.number, customer: x.customer, ocr: x.ocr ?? null, balanceOre: x.balanceOre, dueDate: x.dueDate }));
+  } catch {
+    return [];
+  }
 }

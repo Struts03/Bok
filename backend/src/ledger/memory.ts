@@ -4,7 +4,7 @@ import type { HistoryInvoice, HistoryRow, HistoryVoucher } from '../domain/histo
  * Används bara när LEDGER=memory. Allt försvinner när servern startas om.
  */
 import { DEMO_ACCOUNT_NAMES, demoLedgerVouchers } from './demo-history.js';
-import type { CustomerInvoice, FileToAttach, LedgerAccount, LedgerPort, LedgerRef, LedgerYear, SupplierInvoicePayload, SupplierPaymentPayload, SupplierRef, VoucherPayload } from './port.js';
+import type { CustomerInvoice, FileToAttach, LedgerAccount, LedgerPort, LedgerRef, LedgerYear, SupplierInvoicePayload, SupplierPaymentPayload, SupplierRef, VoucherPayload, CustomerPaymentPayload } from './port.js';
 
 export class MemoryLedger implements LedgerPort {
   readonly invoices: Array<{ givenNumber: string; supplierNo: string; invoiceNo: string; totalOre: number; comments: string; booked: boolean; files: string[] }> = [];
@@ -56,6 +56,33 @@ export class MemoryLedger implements LedgerPort {
   }
   async bookkeepSupplierPayment(ref: LedgerRef) {
     if (ref.kind === 'supplier_payment') this.payments.find((x) => x.number === ref.number)!.booked = true;
+  }
+  /** Inbetalningar på kundfakturor. */
+  customerPayments: Array<{ number: string; invoiceNumber: string; amountOre: number; date: string; booked: boolean }> = [];
+  async createCustomerPayment(p: CustomerPaymentPayload): Promise<LedgerRef> {
+    const number = String(this.customerPayments.length + 1);
+    this.customerPayments.push({ number, invoiceNumber: p.invoiceNumber, amountOre: p.amountOre, date: p.paymentDate, booked: false });
+    const inv = this.customers.unpaid.find((x) => x.number === p.invoiceNumber);
+    if (inv) {
+      inv.balanceOre -= p.amountOre;
+      if (inv.balanceOre <= 0) {
+        this.customers.unpaid.splice(this.customers.unpaid.indexOf(inv), 1);
+        this.customers.paid.push({ ...inv, balanceOre: 0, paidDate: p.paymentDate });
+      }
+    }
+    return { kind: 'customer_payment', number, invoiceNumber: p.invoiceNumber };
+  }
+  async findCustomerPayment(p: CustomerPaymentPayload) {
+    const hit = this.customerPayments.find((x) => x.invoiceNumber === p.invoiceNumber && x.amountOre === p.amountOre && x.date === p.paymentDate);
+    return hit ? { kind: 'customer_payment' as const, number: hit.number, invoiceNumber: hit.invoiceNumber } : null;
+  }
+  async bookkeepCustomerPayment(ref: LedgerRef) {
+    if (ref.kind !== 'customer_payment') throw new Error('fel typ');
+    const p = this.customerPayments.find((x) => x.number === ref.number)!;
+    if (!p.booked) {
+      p.booked = true;
+      this.rows.push({ account: 1930, debitOre: p.amountOre, creditOre: 0, date: p.date }, { account: 1510, debitOre: 0, creditOre: p.amountOre, date: p.date });
+    }
   }
   async attachFile(ref: LedgerRef, file: FileToAttach) {
     if (ref.kind === 'supplier_invoice') this.invoices.find((x) => x.givenNumber === ref.givenNumber)?.files.push(file.filename);

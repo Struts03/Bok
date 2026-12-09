@@ -98,6 +98,7 @@ Prova sedan i ett testbolag hos Fortnox innan ditt riktiga bolag kopplas:
 8. Lön eller utdelning: kontrollera inkomstbasbeloppen och 3:12-reglerna i `src/domain/owner.ts` mot Skatteverket (sidan om gränsbelopp och Belopp och procent för året), och fyll i ditt sparade utdelningsutrymme från senaste K10 under **Dina uppgifter**.
 9. Skattekonto: klistra in transaktionerna från Skatteverkets e-tjänst under **Skattekonto** och kontrollera att Bok läser rätt antal rader och rätt saldo. Konteringen följer texterna Skatteverket använder; rader Bok inte känner igen bokförs för hand.
 10. Lön: kontrollera avgiftssatserna och rutnumren i arbetsgivardeklarationen (`FEE` och `AGI_FIELDS` i `src/domain/payroll.ts`) mot Skatteverket för året, och skatteavdraget för varje anställd mot skattetabellen.
+11. Inbetalningar från kunder: kräver Kundfaktura i Fortnox och ett betalsätt som bokför på bankkontot. Kontrollera första gången att inbetalningen syns på fakturan i Fortnox och att 1510 minskar. Använder du Fortnox egen bankkoppling som prickar av fakturor, låt bara en av dem göra det.
 
 ## 5. Slå på LLM-tolkningen
 

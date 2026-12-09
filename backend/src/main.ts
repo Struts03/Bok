@@ -15,6 +15,7 @@ import { demoCustomerInvoices, demoLedgerHistory, demoVoucherHistory } from './l
 import type { LedgerPort } from './ledger/port.js';
 import { OutboxWorker } from './outbox/worker.js';
 import { reconcileBank } from './services/bank.js';
+import { openReceivables } from './services/receivables.js';
 import { LocalDocumentStore } from './storage/documents.js';
 
 function env(name: string): string {
@@ -99,7 +100,7 @@ async function bankRound() {
     } catch {
       // Fortnox inte kopplat: Fortnox stoppar ändå en bokning i låst period.
     }
-    await reconcileBank(db, client_id, 'bankmatchning', { lockedThrough });
+    await reconcileBank(db, client_id, 'bankmatchning', { lockedThrough, receivables: await openReceivables(db, ledgerFor(client_id), client_id) });
   }
 }
 

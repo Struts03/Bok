@@ -352,3 +352,51 @@ describe('regler som lär sig', () => {
     expect(rv).toEqual([{ account: 6110, vat_rate: '25', limit_ore: '1000000', mode: 'suggest', approved_by: null }]);
   });
 });
+
+/* ---------- Inbetalningar på kundfakturor ---------- */
+
+const custInv = (number: string, customer: string, balanceOre: number, ocr: string | null = null) =>
+  ({ number, customer, date: '2026-11-20', dueDate: '2026-12-20', currency: 'SEK', totalOre: balanceOre, balanceOre, sent: true, paidDate: null, ocr });
+
+describe('inbetalningar från kunder', () => {
+  it('matchar på OCR, namn och belopp', () => {
+    const open = [
+      { number: '1043', customer: 'Kund & Co AB', ocr: '104305', balanceOre: 2_500_000, dueDate: '2026-12-20' },
+      { number: '1044', customer: 'Byggare Berg AB', ocr: null, balanceOre: 2_500_000, dueDate: '2026-12-22' },
+      { number: '1045', customer: 'Ensam AB', ocr: null, balanceOre: 990_000, dueDate: '2026-12-22' },
+    ];
+    const m = (text: string, amountOre: number, reference?: string) => matchBankLine({ date: '2026-12-09', amountOre, text, reference }, { payables: [], receipts: [], rules: [], receivables: open });
+    expect(m('BG INBET', 2_500_000, '104305')).toMatchObject({ kind: 'customer_payment', invoiceNumber: '1043', sure: true });
+    expect(m('BYGGARE BERG AB', 2_500_000)).toMatchObject({ kind: 'customer_payment', invoiceNumber: '1044', sure: true });
+    expect(m('Faktura 1044', 2_500_000)).toMatchObject({ invoiceNumber: '1044', sure: true });
+    expect(m('INSATTNING', 2_500_000)).toMatchObject({ kind: 'none', why: 'Flera kundfakturor har samma belopp' });
+    expect(m('INSATTNING', 990_000)).toMatchObject({ kind: 'customer_payment', invoiceNumber: '1045', sure: false });
+    expect(m('INSATTNING', 100)).toMatchObject({ kind: 'none' });
+  });
+
+  it('registrerar säkra inbetalningar i Fortnox utan dubbletter, och förslag efter beslut', async () => {
+    ledger.customers.unpaid.push(custInv('1043', 'Kund & Co AB', 2_500_000, '104305'), custInv('1045', 'Ensam AB', 990_000));
+    const open = async () => (await ledger.customerInvoices('2026-01-01')).unpaid.map((x) => ({ number: x.number, customer: x.customer, ocr: x.ocr, balanceOre: x.balanceOre, dueDate: x.dueDate }));
+    const r = await importStatement(db, ERIK, IDS.alfa, { filename: 'in.csv', bytes: csv(['2026-12-09;BG INBET;104305;25 000,00', '2026-12-10;INSATTNING;;4 000,00']) },
+      { today: '2026-12-10', receivables: await open() });
+    expect(r.matched.customerPayments).toBe(1);
+    // Inbetalningen registreras men svaret uteblir. Utkorgen hittar den, ingen andra registrering.
+    ledger.failNextCustomerPayment = true;
+    await outbox();
+    await outbox();
+    expect(ledger.customerPayments).toEqual([{ number: '1', invoiceNumber: '1043', amountOre: 2_500_000, date: '2026-12-09', booked: true }]);
+    expect((await byText('BG INBET')).status).toBe('booked');
+
+    // 4 000 kr utan namn och OCR: ingen säker träff. Delbetalning av faktura 1045 efter beslut.
+    const t = await byText('INSATTNING');
+    expect(t.status).toBe('awaiting_review');
+    await expect(decideBankTransaction(db, ERIK, IDS.alfa, t.id, t.version, { action: 'customer_payment', invoiceNumber: '1043' }, { receivables: await open() })).rejects.toThrow(/inte obetald/);
+    await decideBankTransaction(db, ERIK, IDS.alfa, t.id, t.version, { action: 'customer_payment', invoiceNumber: '1045' }, { receivables: await open() });
+    // Det planerade beloppet räknas av, så att samma rest inte matchas två gånger.
+    const t2 = (await importStatement(db, ERIK, IDS.alfa, { filename: 'in2.csv', bytes: csv(['2026-12-11;ENSAM AB;;5 900,00']) }, { today: '2026-12-11', receivables: await open() }));
+    expect(t2.matched.customerPayments).toBe(1);
+    await outbox();
+    expect(ledger.customerPayments.map((p) => [p.invoiceNumber, p.amountOre])).toEqual([['1043', 2_500_000], ['1045', 400_000], ['1045', 590_000]]);
+    expect(ledger.customers.unpaid).toHaveLength(0);
+  });
+});

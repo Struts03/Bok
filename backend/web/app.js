@@ -96,7 +96,7 @@ const payBody = (v) => (v === 'own_money' ? { paidWith: 'own_money', cardId: nul
 const CERT = { high: 'säkert', medium: 'ganska säkert', low: 'osäkert' };
 const ERRKIND = { account: 'Fel konto', amount: 'Fel belopp', vat: 'Fel moms', date: 'Fel datum', supplier: 'Fel leverantör', not_accounting: 'Inte ett underlag', duplicate: 'Dubblett', other: 'Annat' };
 const CHANNEL = { upload: 'Uppladdat', photo: 'Foto', email: 'E-post', peppol: 'E-faktura' };
-const KIND = { invoice: 'Faktura', credit_note: 'Kreditfaktura', receipt: 'Kvitto' };
+const KIND = { invoice: 'Faktura', credit_note: 'Kreditfaktura', receipt: 'Kvitto', customer_invoice: 'Kundfaktura' };
 const BSTATUS = {
   unmatched: ['Väntar på kvitto', 'mut'], matched: ['Kopplad till kvitto', 'ok'], planned: ['Bokförs', 'ok'], booked: ['Bokförd', 'ok'],
   awaiting_customer: ['Frågat kunden', 'review'], awaiting_review: ['Granska', 'review'], ignored: ['Bokförs inte', 'mut'],
@@ -723,7 +723,7 @@ async function viewBank(clientId, filter = S.bankFilter || 'open', source = S.ba
     if (t.status === 'planned' || t.status === 'booked') {
       const ref = t.ledger_ref;
       const paidCard = m?.kind === 'card_payment' && !t.decided_by_name ? b.sources.find((x) => x.id === m.cardId) : null;
-      const what = paidCard ? h`Betalning av kortfakturan, ${cardName(paidCard)}` : t.invoice_kind === 'invoice' ? h`Betalning av faktura ${t.invoice_no}, ${t.supplier_name}` : t.rule_pattern ? h`Regel "${t.rule_pattern}"` : h`Bokförd av ${t.decided_by_name || 'konsult'}`;
+      const what = paidCard ? h`Betalning av kortfakturan, ${cardName(paidCard)}` : m?.kind === 'customer_payment' ? h`Inbetalning på kundfaktura ${m.invoiceNumber}` : t.invoice_kind === 'invoice' ? h`Betalning av faktura ${t.invoice_no}, ${t.supplier_name}` : t.rule_pattern ? h`Regel "${t.rule_pattern}"` : h`Bokförd av ${t.decided_by_name || 'konsult'}`;
       return h`${what}${ref?.series ? h` · ver ${ref.series} ${ref.number}` : ''}`;
     }
     if (t.status === 'ignored') return h`${t.note || ''}${t.decided_by_name ? h` <span class="mut">(${t.decided_by_name})</span>` : ''}`;
@@ -739,6 +739,7 @@ async function viewBank(clientId, filter = S.bankFilter || 'open', source = S.ba
       const r = ruleById[m.ruleId];
       return r ? h`<button class="btn" data-act="book" data-id="${t.id}" data-acct="${r.account}" data-vat="${r.vat_rate}">Bokför på ${r.account}</button>` : '';
     }
+    if (m.kind === 'customer_payment') return h`<button class="btn" data-act="cust-one" data-id="${t.id}" data-inv="${m.invoiceNumber}">Faktura ${m.invoiceNumber}</button>`;
     return h`<button class="btn" data-act="match-one" data-id="${t.id}" data-inv="${m.invoiceId}">Koppla till förslaget</button>`;
   };
   const open = (t) => ['unmatched', 'awaiting_customer', 'awaiting_review'].includes(t.status);
@@ -769,7 +770,7 @@ async function viewBank(clientId, filter = S.bankFilter || 'open', source = S.ba
           <td data-l="Vad den är" class="small">${why(t)}</td>
           <td data-l=""><div class="acts" style="justify-content:flex-end;flex-wrap:nowrap">${open(t) ? h`${suggestion(t)}
             <button class="btn" data-act="book" data-id="${t.id}">Bokför</button>
-            ${t.amount_ore < 0 ? h`<button class="btn" data-act="match" data-id="${t.id}">Koppla</button>` : ''}
+            ${t.amount_ore < 0 || !card ? h`<button class="btn" data-act="match" data-id="${t.id}">Koppla</button>` : ''}
             <button class="btn ghost" data-act="ignore" data-id="${t.id}">Bokförs inte</button>` : ''}</div></td></tr>`)}</tbody></table></div>`
         : h`<div class="card empty">${filter === 'open' ? 'Inget att avgöra. Allt i banken är kopplat, bokfört eller väntar på kunden.' : 'Inga bankrader.'}</div>`}` : ''}
 
@@ -800,7 +801,7 @@ async function viewBank(clientId, filter = S.bankFilter || 'open', source = S.ba
     try {
       const r = await api('POST', `/clients/${clientId}/bank/import`, { filename: f.name, contentBase64: await readB64(f), ...(card ? { cardId: card.id } : {}) });
       const m = r.matched;
-      const parts = [`${r.added} nya rader`, r.duplicates ? `${r.duplicates} fanns redan` : '', m.payments ? `${m.payments} betalningar` : '', m.receipts ? `${m.receipts} kopplade till kvitton` : '', m.rules ? `${m.rules} bokförda enligt regel` : '', m.cardPayments ? `${m.cardPayments} ${m.cardPayments === 1 ? 'kortbetalning' : 'kortbetalningar'}` : '', m.questions ? `${m.questions} frågor till kunden` : ''].filter(Boolean);
+      const parts = [`${r.added} nya rader`, r.duplicates ? `${r.duplicates} fanns redan` : '', m.payments ? `${m.payments} betalningar` : '', m.customerPayments ? `${m.customerPayments} inbetalningar på kundfakturor` : '', m.receipts ? `${m.receipts} kopplade till kvitton` : '', m.rules ? `${m.rules} bokförda enligt regel` : '', m.cardPayments ? `${m.cardPayments} ${m.cardPayments === 1 ? 'kortbetalning' : 'kortbetalningar'}` : '', m.questions ? `${m.questions} frågor till kunden` : ''].filter(Boolean);
       toast(`Inläst: ${parts.join(', ')}.${r.skipped.length ? ` ${r.skipped.length} rader gick inte att läsa.` : ''}`);
       await refreshMe();
       reload();
@@ -830,9 +831,19 @@ async function viewBank(clientId, filter = S.bankFilter || 'open', source = S.ba
     }
   }));
   document.querySelectorAll('[data-act=match-one]').forEach((el) => (el.onclick = () => decide(tx(el.dataset.id), { action: 'match', invoiceId: el.dataset.inv }, 'Kopplad.')));
+  document.querySelectorAll('[data-act=cust-one]').forEach((el) => (el.onclick = () => decide(tx(el.dataset.id), { action: 'customer_payment', invoiceNumber: el.dataset.inv }, `Inbetalningen registreras på faktura ${el.dataset.inv} i Fortnox.`)));
   document.querySelectorAll('[data-act=match]').forEach((el) => (el.onclick = async () => {
     const t = tx(el.dataset.id);
     const cands = await api('GET', `/clients/${clientId}/bank/${t.id}/candidates`);
+    if (t.amount_ore > 0) {
+      if (!cands.length) { toast(`Ingen obetald kundfaktura på minst ${money(t.amount_ore)}. Kundfakturor kräver behörigheten Kundfaktura i Fortnox.`); return; }
+      const r = await ask({
+        title: `Koppla inbetalningen ${money(t.amount_ore)}`, text: `${t.date} · ${t.text}. Inbetalningen registreras på fakturan i Fortnox och bokförs mot kundfordringar. Är den mindre än fakturan står resten kvar som obetald.`, ok: 'Registrera',
+        fields: [{ name: 'n', label: 'Obetald kundfaktura', value: cands[0].id, options: cands.map((x) => [x.id, `Faktura ${x.invoice_no} · ${x.supplier_name} · ${money(x.total_ore)} kvar · förfaller ${x.invoice_date}`]) }],
+      });
+      if (r) decide(t, { action: 'customer_payment', invoiceNumber: r.n }, `Inbetalningen registreras på faktura ${r.n} i Fortnox.`);
+      return;
+    }
     if (!cands.length) { toast(`Ingen bokförd faktura eller kvitto på ${money(-t.amount_ore)} som saknar bankrad.`); return; }
     const r = await ask({
       title: `Koppla ${money(t.amount_ore)}`, text: `${t.date} · ${t.text}`, ok: 'Koppla',

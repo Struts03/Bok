@@ -46,6 +46,9 @@ export const PATHS = {
   modesOfPayments: '/modesofpayments',
   // Kundfakturor. filter=unpaid ger obetalda (även förfallna), filter=fullypaid helt betalda.
   invoices: '/invoices',
+  invoicePayments: '/invoicepayments',
+  invoicePayment: (no: string) => `/invoicepayments/${encodeURIComponent(no)}`,
+  invoicePaymentBookkeep: (no: string) => `/invoicepayments/${encodeURIComponent(no)}/bookkeep`,
 } as const;
 
 /**

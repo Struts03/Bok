@@ -211,6 +211,15 @@ export interface OpenPayable {
   dueDate?: string | null;
 }
 
+/** Obetald kundfaktura i huvudboken, i kronor. */
+export interface OpenReceivable {
+  number: string;
+  customer: string;
+  ocr?: string | null;
+  balanceOre: number;
+  dueDate: string;
+}
+
 /** Kvitto som betalades med företagets kort och ännu inte är kopplat till en bankrad. */
 export interface OpenCardReceipt {
   invoiceId: string;
@@ -240,6 +249,7 @@ export type BankMatch =
   | { kind: 'card_payment'; cardId: string; bankTransactionId?: string; sure: boolean; why: string }
   | { kind: 'receipt'; invoiceId: string; sure: boolean; why: string }
   | { kind: 'rule'; ruleId: string; sure: boolean; why: string }
+  | { kind: 'customer_payment'; invoiceNumber: string; sure: boolean; why: string }
   | { kind: 'none'; why: string };
 
 /** Antal dagar ett kortköp kan dras efter kvittots datum. */
@@ -257,6 +267,8 @@ export interface MatchContext {
   cardPaymentsMade?: CardPaymentMade[];
   /** Satt när raden kommer från ett kortutdrag. */
   cardId?: string;
+  /** Obetalda kundfakturor, för inbetalningar till företagskontot. */
+  receivables?: OpenReceivable[];
 }
 
 /**
@@ -300,7 +312,31 @@ export function matchBankLine(l: BankLine, c: MatchContext): BankMatch {
     if (pays.length === 1) return { kind: 'card_payment', cardId: c.cardId, bankTransactionId: pays[0]!.bankTransactionId, sure: true, why: 'Betalningen från företagskontot, samma belopp' };
     if (pays.length > 1) return { kind: 'none', why: 'Flera betalningar från företagskontot passar' };
   }
+  if (!c.cardId && c.receivables?.length) {
+    const m = matchReceivable(l, c.receivables);
+    if (m?.kind === 'customer_payment' && m.sure) return m;
+    const rule = ruleFor(l, c.rules);
+    if (rule) return rule;
+    if (m) return m;
+  }
   return ruleFor(l, c.rules) ?? { kind: 'none', why: c.cardId ? 'Återbetalning eller inbetalning utan motsvarande betalning från företagskontot' : 'Inbetalning utan regel' };
+}
+
+/**
+ * Inbetalning från en kund: samma belopp som det som återstår på fakturan. OCR eller fakturanummer
+ * i referensen, eller kundens namn i texten, gör träffen säker. Bara samma belopp blir ett förslag.
+ */
+export function matchReceivable(l: BankLine, open: OpenReceivable[]): Extract<BankMatch, { kind: 'customer_payment' | 'none' }> | null {
+  const same = open.filter((r) => r.balanceOre === l.amountOre);
+  if (!same.length) return null;
+  const refs = [digits(l.reference), ...(`${l.text} ${l.reference ?? ''}`.match(/\d{3,}/g) ?? [])].filter(Boolean);
+  const byRef = same.filter((r) => refs.some((x) => (r.ocr && digits(r.ocr) === x) || digits(r.number) === x));
+  if (byRef.length === 1) return { kind: 'customer_payment', invoiceNumber: byRef[0]!.number, sure: true, why: 'Samma belopp och OCR/fakturanummer' };
+  const byName = same.filter((r) => nameMatches(l.text, r.customer));
+  if (byName.length === 1 && byRef.length === 0) return { kind: 'customer_payment', invoiceNumber: byName[0]!.number, sure: true, why: 'Samma belopp och kundens namn i banktexten' };
+  if (byRef.length > 1 || byName.length > 1) return { kind: 'none', why: 'Flera kundfakturor passar' };
+  if (same.length === 1) return { kind: 'customer_payment', invoiceNumber: same[0]!.number, sure: false, why: `Samma belopp som faktura ${same[0]!.number} till ${same[0]!.customer}, men namn och OCR syns inte` };
+  return { kind: 'none', why: 'Flera kundfakturor har samma belopp' };
 }
 
 /** Kontering när kortfakturan betalas: kortets skuldkonto mot banken. */

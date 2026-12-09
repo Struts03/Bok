@@ -72,6 +72,16 @@ describe('avstämning', () => {
     r = closingReview({ ...input, rows: [], accounts: ib({ 1930: 7_500_000, 2081: -2_500_000, 2091: -2_500_000, 2611: 0 }), prev });
     const f = r.checks.find((c) => c.title.startsWith('De ingående balanserna stämmer inte'))!;
     expect(f.detail).toMatch(/^1 konto skiljer\. 2611 2611: utgående 2025 −5\s000 kr, ingående nu 0 kr/);
+    // 2025 års resultat är inte heller bokfört på 2099: först bokslutet, sedan de ingående balanserna.
+    expect(f.detail).toMatch(/resultatet för 2025 \(20\s000 kr\) inte är bokfört på 2099/);
+    expect(r.kpis.openingGapOre).toBe(2_500_000);
+    // Med resultatet bokfört på 2099 i 2025 räcker det att uppdatera de ingående balanserna.
+    const booked = { ...prev, accounts: [...prevAccounts, { number: 2099, name: 'Årets resultat', ibOre: 0 }], rows: [...prevRows,
+      { voucher: '2025:B1', date: '2025-12-31', account: 8999, debitOre: 2_000_000, creditOre: 0 }, { voucher: '2025:B1', date: '2025-12-31', account: 2099, debitOre: 0, creditOre: 2_000_000 }] };
+    r = closingReview({ ...input, rows: [], accounts: ib({ 1930: 7_500_000, 2081: -2_500_000, 2091: -2_500_000, 2611: 0 }), prev: booked });
+    const g = r.checks.find((c) => c.title.startsWith('De ingående balanserna stämmer inte'))!;
+    expect(g.detail).toMatch(/går jämnt ut, så det räcker att uppdatera de ingående balanserna/);
+    expect(g.detail).toMatch(/2099 Årets resultat: utgående 2025 −20\s000 kr, ingående nu 0 kr/);
   });
 
   it('momsen: ingående balans och momsperiod', () => {

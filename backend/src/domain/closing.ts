@@ -81,7 +81,9 @@ export function openingDiagnosis(prev: NonNullable<ClosingInput['prev']>, accoun
   }
   // Resultatkontona förra året. Vinst blir ett överskott på balanskontona tills den bokförs på 2099.
   const profit = -prev.rows.filter((r) => r.account >= 3000 && r.account <= 8999).reduce((s, r) => s + r.debitOre - r.creditOre, 0);
-  return { diffs: diffs.sort((x, y) => x.account - y.account), profitOre: profit };
+  // Går förra årets utgående balanser jämnt ut? Annars är förra årets resultat inte bokfört på 2099.
+  const ubSum = [...ub].filter(([a]) => isBalance(a)).reduce((s, [, v]) => s + v, 0);
+  return { diffs: diffs.sort((x, y) => x.account - y.account), profitOre: profit, closingSumOre: ubSum };
 }
 
 const krFmt = new Intl.NumberFormat('sv-SE', { maximumFractionDigits: 0 });
@@ -119,7 +121,9 @@ export function closingReview(i: ClosingInput) {
       checks.push(onlyResult
         ? { level: 'fail', title: `Resultatet för ${y} är inte överfört till eget kapital`, detail: `Skillnaden i de ingående balanserna, ${kr(ib)}, är precis resultatet för ${y}. Det ska stå på 2099 Årets resultat. Är bokslutet för ${y} klart: bokför årets resultat på 2099 i ${y} och uppdatera sedan de ingående balanserna i Fortnox.` }
         : d.diffs.length
-          ? { level: 'fail', title: `De ingående balanserna stämmer inte med ${y}s utgående`, detail: `${plural(d.diffs.length, 'konto skiljer', 'konton skiljer')}. ${list}${d.diffs.length > 6 ? ' …' : ''}. Troligen har något bokförts i ${y} efter att de ingående balanserna hämtades, till exempel bokslutet. Uppdatera de ingående balanserna i Fortnox från föregående år.` }
+          ? { level: 'fail', title: `De ingående balanserna stämmer inte med ${y}s utgående`, detail: `${plural(d.diffs.length, 'konto skiljer', 'konton skiljer')}. ${list}${d.diffs.length > 6 ? ' …' : ''}. Troligen har något bokförts i ${y} efter att de ingående balanserna skapades, till exempel bokslutet. ${Math.abs(d.closingSumOre) <= 100
+            ? `${y}s utgående balanser går jämnt ut, så det räcker att uppdatera de ingående balanserna i Fortnox från föregående år.`
+            : `Även ${y}s utgående balanser skiljer ${kr(d.closingSumOre)}, vilket betyder att resultatet för ${y} (${kr(d.profitOre)}) inte är bokfört på 2099. Bokför bokslutet för ${y} först och uppdatera sedan de ingående balanserna i Fortnox.`}` }
           : { level: 'fail', title: 'Föregående år ser inte avslutat ut', detail: `De ingående balanserna skiljer ${kr(ib)}, men varje konto stämmer med ${y}s utgående saldo. Resultatet för ${y} är ${kr(d.profitOre)}. Kontrollera att bokslutet för ${y} är bokfört.` });
     }
   }
@@ -183,7 +187,13 @@ export function closingReview(i: ClosingInput) {
   return {
     asOf,
     checks: checks.sort((a, b) => order[a.level] - order[b.level]),
-    kpis: { ...res, bankOre: bank, vatOre: sum(bal, 2610, 2650), receivablesOre: ar },
+    kpis: {
+      ...res, bankOre: bank, vatOre: sum(bal, 2610, 2650), receivablesOre: ar,
+      // Moms som fanns redan vid årets början, så att den inte tas för årets moms.
+      vatOpeningOre: i.accounts.filter((a) => a.number >= 2610 && a.number <= 2650).reduce((s, a) => s + (a.ibOre ?? 0), 0),
+      // Skillnaden i de ingående balanserna, som annars syns som en del av årets resultat på balansräkningen.
+      openingGapOre: balanceAccounts.reduce((s, a) => s + (a.ibOre ?? 0), 0),
+    },
     balanceSheet,
   };
 }

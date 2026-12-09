@@ -1087,8 +1087,14 @@ async function viewClosing(clientId) {
     const issues = rv.checks.filter((x) => x.level === 'fail' || x.level === 'warn').length;
     const ok = rv.checks.filter((x) => x.level === 'ok');
     const sheet = (from, to) => rv.balanceSheet.filter((a) => a.number >= from && a.number <= to);
-    // Årets resultat förs till eget kapital först i bokslutet. Till dess är det skillnaden mellan sidorna.
-    const yearResult = rv.balanceSheet.reduce((s, a) => s + a.ore, 0);
+    // Årets resultat förs till eget kapital först i bokslutet. Går de ingående balanserna inte jämnt ut
+    // visas den skillnaden på egen rad, så att den inte tas för en del av resultatet.
+    const gap = k.openingGapOre ?? 0;
+    const yearResult = rv.balanceSheet.reduce((s, a) => s + a.ore, 0) - gap;
+    const extraRows = [
+      ...(yearResult ? [{ number: null, name: 'Årets resultat hittills (före bokslut)', ore: -yearResult }] : []),
+      ...(gap ? [{ number: null, name: 'Skillnad i ingående balanser, ska rättas', ore: -gap }] : []),
+    ];
     const side = (title, rows, sign) => h`<div><div class="small mut" style="margin:4px 0 6px;text-transform:uppercase;letter-spacing:.06em;font-size:11px">${title}</div>
       <table><tbody>${rows.map((a) => h`<tr><td class="nw" style="width:52px">${a.number ?? ''}</td><td>${a.name}</td><td class="num">${wholeKr(sign * a.ore)}</td></tr>`)}
       <tr><td></td><td><b style="font-weight:500">Summa</b></td><td class="num"><b style="font-weight:500">${wholeKr(sign * rows.reduce((s, a) => s + a.ore, 0))}</b></td></tr></tbody></table></div>`;
@@ -1097,14 +1103,14 @@ async function viewClosing(clientId) {
         <div class="card kpi"><div class="n">${wholeKr(k.resultBeforeTaxOre)} <small>kr</small></div><div class="l">Resultat före skatt</div><div class="c">${longDate(year.from)} – ${longDate(rv.asOf)}, omsättning ${wholeKr(k.revenueOre)} kr</div></div>
         <div class="card kpi"><div class="n">${wholeKr(k.estimatedTaxOre)} <small>kr</small></div><div class="l">Bolagsskatt om året slutade i dag</div><div class="c">20,6 % av resultatet, före bokslutsdispositioner</div></div>
         <div class="card kpi"><div class="n" style="${k.bankOre < 0 ? 'color:var(--red)' : ''}">${wholeKr(k.bankOre)} <small>kr</small></div><div class="l">Bank enligt bokföringen</div><div class="c">konto ${r.bankAccount}, jämför med saldot i banken</div></div>
-        <div class="card kpi"><div class="n">${wholeKr(Math.abs(k.vatOre))} <small>kr</small></div><div class="l">${k.vatOre > 0 ? 'Moms att få tillbaka' : 'Moms att betala'}</div><div class="c">2610–2650, redovisad och oredovisad</div></div>
+        <div class="card kpi"><div class="n">${wholeKr(Math.abs(k.vatOre))} <small>kr</small></div><div class="l">${k.vatOre > 0 ? 'Moms att få tillbaka' : 'Moms att betala'}</div><div class="c">${k.vatOpeningOre ? `varav ${wholeKr(Math.abs(k.vatOpeningOre))} kr från ingående balans` : '2610–2650, redovisad och oredovisad'}</div></div>
       </div>
       <div class="card stack3"><b>${issues ? plural(issues, 'sak behöver din blick', 'saker behöver din blick') : 'Bokföringen ser ren ut'}</b>
         <ul class="chk">${rv.checks.filter((x) => x.level !== 'ok').map((x) => h`<li><span class="ic ${ICON[x.level][0]}">${ICON[x.level][1]}</span><span>${x.title}${x.detail ? h`<div class="small mut">${x.detail}</div>` : ''}</span></li>`)}</ul>
         ${ok.length ? h`<details class="small mut"><summary>${plural(ok.length, 'kontroll godkänd', 'kontroller godkända')}</summary><ul class="chk" style="margin-top:6px">${ok.map((x) => h`<li><span class="ic ok">✓</span><span>${x.title}</span></li>`)}</ul></details>` : ''}
       </div>
       <div class="card" style="margin-top:16px"><b>Balansräkning ${longDate(rv.asOf)}</b><div class="small mut" style="margin-bottom:8px">${plural(year.vouchers, 'verifikation', 'verifikationer')} i räkenskapsåret ${year.from} – ${year.to}. Årets resultat förs till eget kapital i bokslutet.</div>
-        <div class="bsheet">${side('Tillgångar', sheet(1000, 1999), 1)}${side('Eget kapital och skulder', [...sheet(2000, 2999), ...(yearResult ? [{ number: null, name: 'Årets resultat hittills (före bokslut)', ore: -yearResult }] : [])], -1)}</div></div>
+        <div class="bsheet">${side('Tillgångar', sheet(1000, 1999), 1)}${side('Eget kapital och skulder', [...sheet(2000, 2999), ...extraRows], -1)}</div></div>
       <p class="small mut" style="margin-top:14px">Avstämningen görs på Boks kopia av bokföringen i Fortnox. Rättelser görs i Fortnox, och syns här efter nästa hämtning.</p>
     </div>`, here);
   }

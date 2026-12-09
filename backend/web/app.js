@@ -165,20 +165,34 @@ async function refreshMe() {
 
 function shell(content, active = location.hash) {
   const open = S.clients.reduce((n, c) => n + c.open_invoices + c.open_documents + (c.open_bank || 0), 0);
-  const nl = (href, label, extra = '') => h`<a class="nl ${active === href || active.startsWith(href + '/') ? 'on' : ''}" href="${href}"><span>${label}</span>${extra}</a>`;
+  const nl = (href, label, extra = '', on = active === href || active.startsWith(href + '/')) => h`<a class="nl ${on ? 'on' : ''}" href="${href}"><span>${label}</span>${extra}</a>`;
+  const cur = S.clients.find((c) => active.startsWith(`#/k/${c.id}`));
   $('#root').innerHTML = val(h`<div class="app">
     <nav class="side" aria-label="Huvudmeny">
       <div class="brand"><i></i><span>Bok</span></div>
-      <div class="grp">Dagligt arbete</div>
       ${nl('#/', 'Att göra', open ? h`<b>${open}</b>` : '')}
-      <div class="grp">Klienter</div>
-      ${S.clients.map((c) => h`
-        ${nl(`#/k/${c.id}/oversikt`, c.name, c.open_invoices + c.open_documents ? h`<b>${c.open_invoices + c.open_documents}</b>` : '')}
-        ${active.startsWith(`#/k/${c.id}`) ? h`${nl(`#/k/${c.id}/oversikt`, h`<span class="mut" style="padding-left:10px">Översikt</span>`)}${nl(`#/k/${c.id}/underlag`, h`<span class="mut" style="padding-left:10px">Underlag</span>`, c.open_invoices + c.open_documents ? h`<b>${c.open_invoices + c.open_documents}</b>` : '')}${nl(`#/k/${c.id}/bank`, h`<span class="mut" style="padding-left:10px">Bank</span>`, c.open_bank ? h`<b>${c.open_bank}</b>` : '')}${nl(`#/k/${c.id}/kundfakturor`, h`<span class="mut" style="padding-left:10px">Kundfakturor</span>`)}${nl(`#/k/${c.id}/moms`, h`<span class="mut" style="padding-left:10px">Moms</span>`)}${nl(`#/k/${c.id}/avstamning`, h`<span class="mut" style="padding-left:10px">Avstämning</span>`)}${nl(`#/k/${c.id}/skattekonto`, h`<span class="mut" style="padding-left:10px">Skattekonto</span>`)}${nl(`#/k/${c.id}/bokslut`, h`<span class="mut" style="padding-left:10px">Bokslut</span>`)}${nl(`#/k/${c.id}/arsredovisning`, h`<span class="mut" style="padding-left:10px">Årsredovisning</span>`)}${nl(`#/k/${c.id}/lon`, h`<span class="mut" style="padding-left:10px">Lön</span>`)}${nl(`#/k/${c.id}/lon-utdelning`, h`<span class="mut" style="padding-left:10px">Lön eller utdelning</span>`)}${nl(`#/k/${c.id}/k10`, h`<span class="mut" style="padding-left:10px">K10</span>`)}${nl(`#/k/${c.id}/utfall`, h`<span class="mut" style="padding-left:10px">Utfall</span>`)}${nl(`#/k/${c.id}/leverantorer`, h`<span class="mut" style="padding-left:10px">Leverantörer och regler</span>`)}${nl(`#/k/${c.id}/kunder`, h`<span class="mut" style="padding-left:10px">Kundens användare</span>`)}${nl(`#/k/${c.id}/installningar`, h`<span class="mut" style="padding-left:10px">Inställningar</span>`)}` : ''}`)}
+      ${S.clients.length > 1 || !cur ? h`<div class="grp">Bolag</div>${S.clients.map((c) => nl(`#/k/${c.id}/oversikt`, c.name, c.open_invoices + c.open_documents ? h`<b>${c.open_invoices + c.open_documents}</b>` : '', c.id === cur?.id))}` : ''}
+      ${cur ? clientMenu(cur, nl, S.clients.length === 1) : ''}
       <div class="who"><span class="who-name">${S.me.name}<br></span><button class="back" data-act="logout">Logga ut</button></div>
     </nav>
     <main id="main" tabindex="-1">${content}</main></div>`);
   $('[data-act=logout]').onclick = async () => { await api('POST', '/auth/logout'); S.me = null; go('#/logga-in'); };
+}
+
+/** Menyn för ett bolag, grupperad efter när arbetet görs. */
+function clientMenu(c, nl, showName) {
+  const k = (path) => `#/k/${c.id}/${path}`;
+  const docs = c.open_invoices + c.open_documents;
+  const g = (title, items) => h`<div class="grp">${title}</div>${items}`;
+  return h`<div class="cmenu">
+    ${showName ? h`<div class="cname">${c.name}</div>` : ''}
+    ${nl(k('oversikt'), 'Översikt')}
+    ${g('Löpande', h`${nl(k('underlag'), 'Underlag', docs ? h`<b>${docs}</b>` : '')}${nl(k('bank'), 'Bank', c.open_bank ? h`<b>${c.open_bank}</b>` : '')}${nl(k('kundfakturor'), 'Kundfakturor')}${nl(k('lon'), 'Lön')}`)}
+    ${g('Skatt och moms', h`${nl(k('moms'), 'Moms')}${nl(k('skattekonto'), 'Skattekonto')}`)}
+    ${g('Året', h`${nl(k('avstamning'), 'Avstämning')}${nl(k('bokslut'), 'Bokslut')}${nl(k('arsredovisning'), 'Årsredovisning')}`)}
+    ${g('Du som ägare', h`${nl(k('lon-utdelning'), 'Lön eller utdelning')}${nl(k('k10'), 'K10')}`)}
+    ${g('Inställningar', h`${nl(k('installningar'), 'Bolaget')}${nl(k('leverantorer'), 'Leverantörer och regler')}${nl(k('kunder'), 'Kundens användare')}${nl(k('utfall'), 'Hur bra Bok gissar')}`)}
+  </div>`;
 }
 
 /* ---------- Inloggning ---------- */
@@ -1828,7 +1842,7 @@ async function viewReport(clientId, days) {
   const go2 = { suppliers: [`#/k/${clientId}/leverantorer`, 'Leverantörer och regler'], settings: [`#/k/${clientId}/installningar`, 'Inställningar'] };
   const maxWeek = Math.max(1, ...r.weeks.map((w) => w.invoices));
   shell(h`<div class="fadein">
-    <div class="top"><div><h1>Utfall</h1><div class="sub">${c.name} · Hur ofta förslagen stämde och vad som gick automatiskt</div></div>
+    <div class="top"><div><h1>Hur bra Bok gissar</h1><div class="sub">${c.name} · Hur ofta förslagen stämde och vad som gick automatiskt</div></div>
       <div class="tools"><div class="seg" role="radiogroup" aria-label="Period">${[7, 30, 90].map((d) => h`<label><input type="radio" name="days" value="${d}" ${d === days ? new Raw('checked') : ''}><span>${d} dagar</span></label>`)}</div></div></div>
 
     <div class="kpis">

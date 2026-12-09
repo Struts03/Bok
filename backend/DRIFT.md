@@ -97,6 +97,7 @@ Prova sedan i ett testbolag hos Fortnox innan ditt riktiga bolag kopplas:
 7. Årsredovisningen: öppna **Årsredovisning** för förra året och jämför resultat- och balansräkningen med Fortnox rapporter för samma år. Kontrollera att kontona har SRU-koder i Fortnox kontoplan och att punktnumren i INK2S stämmer med årets blankett (markerat `VERIFIERA` i `src/domain/annual.ts`).
 8. Lön eller utdelning: kontrollera inkomstbasbeloppen och 3:12-reglerna i `src/domain/owner.ts` mot Skatteverket (sidan om gränsbelopp och Belopp och procent för året), och fyll i ditt sparade utdelningsutrymme från senaste K10 under **Dina uppgifter**.
 9. Skattekonto: klistra in transaktionerna från Skatteverkets e-tjänst under **Skattekonto** och kontrollera att Bok läser rätt antal rader och rätt saldo. Konteringen följer texterna Skatteverket använder; rader Bok inte känner igen bokförs för hand.
+10. Lön: kontrollera avgiftssatserna och rutnumren i arbetsgivardeklarationen (`FEE` och `AGI_FIELDS` i `src/domain/payroll.ts`) mot Skatteverket för året, och skatteavdraget för varje anställd mot skattetabellen.
 
 ## 5. Slå på LLM-tolkningen
 

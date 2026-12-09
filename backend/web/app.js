@@ -147,6 +147,7 @@ async function route() {
     else if ((r = m(/^#\/k\/([\w-]+)\/arsredovisning(?:\/(\d{4}))?$/))) await viewAnnual(r[1], r[2]);
     else if ((r = m(/^#\/k\/([\w-]+)\/lon-utdelning$/))) await viewOwner(r[1]);
     else if ((r = m(/^#\/k\/([\w-]+)\/skattekonto$/))) await viewTaxAccount(r[1]);
+    else if ((r = m(/^#\/k\/([\w-]+)\/lon$/))) await viewPayroll(r[1]);
     else await viewQueue();
   } catch (e) {
     if (e.message === 'Inte inloggad') return;
@@ -171,7 +172,7 @@ function shell(content, active = location.hash) {
       <div class="grp">Klienter</div>
       ${S.clients.map((c) => h`
         ${nl(`#/k/${c.id}/underlag`, c.name, c.open_invoices + c.open_documents ? h`<b>${c.open_invoices + c.open_documents}</b>` : '')}
-        ${active.startsWith(`#/k/${c.id}`) ? h`${nl(`#/k/${c.id}/bank`, h`<span class="mut" style="padding-left:10px">Bank</span>`, c.open_bank ? h`<b>${c.open_bank}</b>` : '')}${nl(`#/k/${c.id}/kundfakturor`, h`<span class="mut" style="padding-left:10px">Kundfakturor</span>`)}${nl(`#/k/${c.id}/moms`, h`<span class="mut" style="padding-left:10px">Moms</span>`)}${nl(`#/k/${c.id}/avstamning`, h`<span class="mut" style="padding-left:10px">Avstämning</span>`)}${nl(`#/k/${c.id}/skattekonto`, h`<span class="mut" style="padding-left:10px">Skattekonto</span>`)}${nl(`#/k/${c.id}/bokslut`, h`<span class="mut" style="padding-left:10px">Bokslut</span>`)}${nl(`#/k/${c.id}/arsredovisning`, h`<span class="mut" style="padding-left:10px">Årsredovisning</span>`)}${nl(`#/k/${c.id}/lon-utdelning`, h`<span class="mut" style="padding-left:10px">Lön eller utdelning</span>`)}${nl(`#/k/${c.id}/utfall`, h`<span class="mut" style="padding-left:10px">Utfall</span>`)}${nl(`#/k/${c.id}/leverantorer`, h`<span class="mut" style="padding-left:10px">Leverantörer och regler</span>`)}${nl(`#/k/${c.id}/kunder`, h`<span class="mut" style="padding-left:10px">Kundens användare</span>`)}${nl(`#/k/${c.id}/installningar`, h`<span class="mut" style="padding-left:10px">Inställningar</span>`)}` : ''}`)}
+        ${active.startsWith(`#/k/${c.id}`) ? h`${nl(`#/k/${c.id}/bank`, h`<span class="mut" style="padding-left:10px">Bank</span>`, c.open_bank ? h`<b>${c.open_bank}</b>` : '')}${nl(`#/k/${c.id}/kundfakturor`, h`<span class="mut" style="padding-left:10px">Kundfakturor</span>`)}${nl(`#/k/${c.id}/moms`, h`<span class="mut" style="padding-left:10px">Moms</span>`)}${nl(`#/k/${c.id}/avstamning`, h`<span class="mut" style="padding-left:10px">Avstämning</span>`)}${nl(`#/k/${c.id}/skattekonto`, h`<span class="mut" style="padding-left:10px">Skattekonto</span>`)}${nl(`#/k/${c.id}/bokslut`, h`<span class="mut" style="padding-left:10px">Bokslut</span>`)}${nl(`#/k/${c.id}/arsredovisning`, h`<span class="mut" style="padding-left:10px">Årsredovisning</span>`)}${nl(`#/k/${c.id}/lon`, h`<span class="mut" style="padding-left:10px">Lön</span>`)}${nl(`#/k/${c.id}/lon-utdelning`, h`<span class="mut" style="padding-left:10px">Lön eller utdelning</span>`)}${nl(`#/k/${c.id}/utfall`, h`<span class="mut" style="padding-left:10px">Utfall</span>`)}${nl(`#/k/${c.id}/leverantorer`, h`<span class="mut" style="padding-left:10px">Leverantörer och regler</span>`)}${nl(`#/k/${c.id}/kunder`, h`<span class="mut" style="padding-left:10px">Kundens användare</span>`)}${nl(`#/k/${c.id}/installningar`, h`<span class="mut" style="padding-left:10px">Inställningar</span>`)}` : ''}`)}
       <div class="who"><span class="who-name">${S.me.name}<br></span><button class="back" data-act="logout">Logga ut</button></div>
     </nav>
     <main id="main" tabindex="-1">${content}</main></div>`);
@@ -1153,6 +1154,129 @@ async function viewTaxAccount(clientId) {
     try { await api('POST', `/clients/${clientId}/tax-account/${b.dataset.ign}/ignore`); await viewTaxAccount(clientId); } catch (e) { fail(e); }
   }; });
   if (r.syncing) setTimeout(() => { if (location.hash === here && !$('#dlg.on')) viewTaxAccount(clientId).catch(fail); }, 2500);
+}
+
+/* ---------- Lön ---------- */
+const MONTHS = ['januari', 'februari', 'mars', 'april', 'maj', 'juni', 'juli', 'augusti', 'september', 'oktober', 'november', 'december'];
+const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+const monthName = (p) => `${MONTHS[Number(p.slice(5, 7)) - 1]} ${p.slice(0, 4)}`;
+
+async function viewPayroll(clientId) {
+  const c = client(clientId);
+  if (!c) throw new Error('Klienten finns inte eller du saknar behörighet');
+  const r = await api('GET', `/clients/${clientId}/payroll`);
+  const here = `#/k/${clientId}/lon`;
+  const nextAgi = r.agiDue.at(-1);
+  const head = h`<div class="top"><div><h1>Lön</h1><div class="sub">${c.name} · ${nextAgi ? `Arbetsgivardeklarationen för ${monthName(nextAgi.period)} ska lämnas senast ${longDate(nextAgi.due)}` : r.runs.length ? 'Alla arbetsgivardeklarationer är lämnade' : 'Ingen lön bokförd ännu'}</div></div>
+    <div class="tools"><button class="btn" data-act="emp">Lägg till anställd</button></div></div>`;
+  const current = r.runs.find((x) => x.period === r.period);
+  const taxText = (e) => (e.taxOre != null ? `${wholeKr(e.taxOre)} kr enligt skattetabell, annars ${String(e.taxPct).replace('.', ',')} %` : `${String(e.taxPct).replace('.', ',')} %`);
+  const emps = h`<div class="card stack3"><b>Anställda</b>
+    ${r.employees.length ? h`<table><thead><tr><th>Namn</th><th>Personnummer</th><th class="num">Månadslön</th><th>Skatteavdrag</th><th>Arbetsgivaravgift</th><th></th></tr></thead><tbody>
+      ${r.employees.map((e) => h`<tr style="${e.active ? '' : 'opacity:.5'}"><td>${e.name}${e.isOwner ? h` <span class="small mut">företagsledare</span>` : ''}${e.active ? '' : h` <span class="small mut">slutat</span>`}</td><td class="nw">${e.pnr}</td><td class="num">${wholeKr(e.monthlySalaryOre)}</td>
+        <td class="small">${taxText(e)}</td><td class="small">${e.fee.label}${e.fee.warning ? h`<div style="color:var(--amb)">${e.fee.warning}</div>` : ''}</td><td class="num"><button class="btn sm" data-edit="${e.id}">Ändra</button></td></tr>`)}</tbody></table>`
+      : h`<span class="small mut">Lägg till dig själv som företagsledare, med månadslön och skatteavdrag. Skatteavdraget hittar du i Skatteverkets skattetabell för din kommun, eller som procent om du har jämkning eller sidoinkomst (30 %).</span>`}</div>`;
+  let run = '';
+  if (r.draft?.length) {
+    run = h`<div class="card stack3"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px"><b>Lön för ${monthName(r.period)}</b>
+        <label class="small mut nw">Utbetalning <input class="in" type="date" id="paydate" value="${r.defaultPayDate}" style="width:150px;display:inline-block;margin-left:6px"></label></div>
+      <span class="small mut">Jag har fyllt i månadslönen och skatteavdraget. Ändra beloppen om den här månaden är annorlunda.</span>
+      <table><thead><tr><th>Namn</th><th class="num">Bruttolön</th><th class="num">Skatteavdrag</th><th class="num">Netto till banken</th><th class="num">Arbetsgivaravgift</th></tr></thead><tbody>
+      ${r.draft.map((l) => h`<tr data-line="${l.employeeId}" data-rate="${l.feeRate}"><td>${l.name}</td>
+        <td class="num"><input class="in num" data-g value="${wholeKr(l.grossOre)}" inputmode="numeric" style="width:110px;text-align:right"></td>
+        <td class="num"><input class="in num" data-t value="${wholeKr(l.taxOre)}" inputmode="numeric" style="width:110px;text-align:right"></td>
+        <td class="num" data-net>${wholeKr(l.netOre)}</td><td class="num" data-fee>${wholeKr(l.feeOre)}</td></tr>`)}
+      <tr class="tot"><td>Summa</td><td class="num" id="sg"></td><td class="num" id="st"></td><td class="num" id="sn"></td><td class="num" id="sf"></td></tr></tbody></table>
+      <div class="acts"><button class="btn pri" data-act="run">Bokför lönen i Fortnox</button><span class="small mut" id="runnote"></span></div></div>`;
+  } else if (!current && !r.employees.some((e) => e.active && e.monthlySalaryOre > 0)) {
+    run = r.employees.length ? h`<div class="card small mut">Ingen anställd har en månadslön. Ange en under <b>Ändra</b> för att köra lönen.</div>` : '';
+  }
+  const runCard = (x) => {
+    const a = x.agi;
+    const st = x.status === 'done' ? h`<span class="small mut">Bokförd ${x.voucherRef} · ${x.by}</span>`
+      : x.status === 'failed' ? h`<span class="small" style="color:var(--red)">Misslyckades: ${x.error}</span>` : h`<span class="small mut">Bokförs …</span>`;
+    return h`<div class="card stack3"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px"><b>${cap(monthName(x.period))} · utbetald ${longDate(x.payDate)}</b>${st}</div>
+      <table><thead><tr><th>Namn</th><th>Personnummer (ruta 215)</th><th class="num">Bruttolön (ruta 011)</th><th class="num">Avdragen skatt (ruta 001)</th><th class="num">Arbetsgivaravgift</th></tr></thead><tbody>
+        ${x.lines.map((l) => h`<tr><td>${l.name}</td><td class="nw">${l.pnr}</td><td class="num">${wholeKr(l.grossOre)}</td><td class="num">${wholeKr(l.taxOre)}</td><td class="num">${wholeKr(l.feeOre)}</td></tr>`)}
+        <tr class="tot"><td colspan="3">Att betala till skattekontot (ruta 487 + 497)</td><td class="num">${wholeKr(a.taxOre)}</td><td class="num">${wholeKr(a.feesOre)}</td></tr></tbody></table>
+      ${x.status === 'done' ? h`<div class="acts">${x.agiFiled ? h`<span class="small mut">Arbetsgivardeklarationen lämnad, markerad av ${x.agiFiled.by} ${when(x.agiFiled.at)}</span>`
+          : h`<span class="small">Lämna arbetsgivardeklarationen på skatteverket.se och betala in <b>${wholeKr(a.toPayOre)} kr</b> senast <b>${longDate(a.due)}</b>.</span><button class="btn sm" data-filed="${x.id}">Markera som lämnad</button>`}</div>`
+        : x.status === 'failed' ? h`<div class="acts"><button class="btn pri sm" data-retry="${x.id}">Försök igen</button><button class="btn sm" data-discard="${x.id}">Släng körningen</button><span class="small mut">Ett nytt försök bokför samma belopp och skapar ingen dubblett.</span></div>` : ''}</div>`;
+  };
+  shell(h`<div class="fadein">${head}
+    ${r.warnings.map((w) => h`<div class="card small" style="border-color:var(--ambb)">${w}</div>`)}
+    ${emps}${run}${r.runs.map(runCard)}
+    <p class="small mut" style="margin-top:14px">Lönen bokförs som en verifikation på utbetalningsdagen: 7220 eller 7210 lön, 7510 och 2731 arbetsgivaravgifter, 2710 avdragen skatt och nettot från ${r.bankAccount}. Arbetsgivardeklarationen lämnas i Skatteverkets e-tjänst med beloppen ovan. Semester, förmåner och sjuklön ingår inte.</p></div>`, here);
+
+  const empDialog = async (e) => {
+    const a = await ask({ title: e ? `Ändra ${e.name}` : 'Lägg till anställd', ok: 'Spara',
+      text: 'Skatteavdraget i kronor gäller när bruttolönen är exakt månadslönen. Annars används procentsatsen.',
+      fields: [
+        { name: 'name', label: 'Namn', value: e?.name ?? '', required: true },
+        { name: 'pnr', label: e ? `Personnummer (${e.pnr}, lämna tomt för att behålla)` : 'Personnummer, ÅÅÅÅMMDD-NNNN', value: '', required: !e },
+        { name: 'owner', label: 'Roll', options: [['1', 'Företagsledare (konto 7220)'], ['0', 'Anställd (konto 7210)']], value: e ? (e.isOwner ? '1' : '0') : '1' },
+        { name: 'salary', label: 'Månadslön, kr', value: e ? wholeKr(e.monthlySalaryOre) : '', inputmode: 'numeric' },
+        { name: 'taxkr', label: 'Skatteavdrag enligt skattetabellen, kr (lämna tomt för procent)', value: e?.taxOre != null ? wholeKr(e.taxOre) : '', inputmode: 'numeric' },
+        { name: 'taxpct', label: 'Skatteavdrag i procent', value: e ? String(e.taxPct).replace('.', ',') : '30', inputmode: 'decimal' },
+        ...(e ? [{ name: 'active', label: 'Status', options: [['1', 'Anställd'], ['0', 'Har slutat']], value: e.active ? '1' : '0' }] : []),
+      ] });
+    if (!a) return;
+    try {
+      await api('POST', `/clients/${clientId}/payroll/employees`, { id: e?.id, name: a.name, pnr: a.pnr, isOwner: a.owner === '1', monthlySalaryOre: parseKr(a.salary) || 0,
+        taxOre: a.taxkr.trim() ? parseKr(a.taxkr) : null, taxPct: Number(String(a.taxpct).replace(',', '.')) || 0, active: a.active !== '0' });
+      toast('Sparat');
+      await viewPayroll(clientId);
+    } catch (err) { fail(err); }
+  };
+  $('[data-act=emp]').onclick = () => empDialog(null);
+  document.querySelectorAll('[data-edit]').forEach((b) => { b.onclick = () => empDialog(r.employees.find((e) => e.id === b.dataset.edit)); });
+
+  const lines = () => [...document.querySelectorAll('[data-line]')].map((tr) => {
+    const g = Math.max(0, Math.floor((parseKr(tr.querySelector('[data-g]').value) || 0) / 100) * 100);
+    const t = Math.min(g, Math.max(0, Math.floor((parseKr(tr.querySelector('[data-t]').value) || 0) / 100) * 100));
+    return { tr, employeeId: tr.dataset.line, grossOre: g, taxOre: t, netOre: g - t, feeOre: Math.floor(Math.round(g * Number(tr.dataset.rate)) / 100) * 100 };
+  });
+  const recalc = () => {
+    const ls = lines();
+    for (const l of ls) { l.tr.querySelector('[data-net]').textContent = wholeKr(l.netOre); l.tr.querySelector('[data-fee]').textContent = wholeKr(l.feeOre); }
+    const sum = (k) => wholeKr(ls.reduce((s, l) => s + l[k], 0));
+    $('#sg').textContent = sum('grossOre'); $('#st').textContent = sum('taxOre'); $('#sn').textContent = sum('netOre'); $('#sf').textContent = sum('feeOre');
+    $('#runnote').textContent = `${sum('netOre')} kr betalas ut, ${wholeKr(ls.reduce((s, l) => s + l.taxOre + l.feeOre, 0))} kr till skattekontot nästa månad.`;
+  };
+  if ($('[data-act=run]')) {
+    document.querySelectorAll('[data-line] input').forEach((i) => { i.oninput = recalc; });
+    recalc();
+    const b = $('[data-act=run]');
+    b.onclick = async () => {
+      const payDate = $('#paydate').value;
+      const items = lines().map(({ employeeId, grossOre, taxOre }) => ({ employeeId, grossOre, taxOre }));
+      const ok = await ask({ title: `Bokför lönen för ${monthName(payDate.slice(0, 7))}?`, ok: 'Bokför',
+        text: `En verifikation skapas i Fortnox den ${longDate(payDate)}. Betala ut nettolönen från banken samma dag. Beloppen kan inte ändras efteråt här, bara i Fortnox.` });
+      if (!ok) return;
+      b.disabled = true;
+      try {
+        const res = await api('POST', `/clients/${clientId}/payroll/runs`, { payDate, items });
+        toast(res.status === 'done' ? `Lönen bokförd som ${res.ref}` : `Bokföringen misslyckades: ${res.error}`);
+        await viewPayroll(clientId);
+      } catch (e) { b.disabled = false; fail(e); }
+    };
+  }
+  document.querySelectorAll('[data-retry]').forEach((b) => { b.onclick = async () => {
+    const x = r.runs.find((y) => y.id === b.dataset.retry);
+    b.disabled = true;
+    try {
+      const res = await api('POST', `/clients/${clientId}/payroll/runs`, { payDate: x.payDate, items: x.lines.map((l) => ({ employeeId: l.employeeId, grossOre: l.grossOre, taxOre: l.taxOre })) });
+      toast(res.status === 'done' ? `Lönen bokförd som ${res.ref}` : `Misslyckades igen: ${res.error}`);
+      await viewPayroll(clientId);
+    } catch (e) { b.disabled = false; fail(e); }
+  }; });
+  document.querySelectorAll('[data-discard]').forEach((b) => { b.onclick = async () => {
+    if (!(await ask({ title: 'Släng körningen?', text: 'Bok kontrollerar först att verifikationen inte finns i Fortnox. Sedan kan du köra lönen igen med nya belopp.', ok: 'Släng', danger: true }))) return;
+    try { await api('DELETE', `/clients/${clientId}/payroll/runs/${b.dataset.discard}`); await viewPayroll(clientId); } catch (e) { fail(e); }
+  }; });
+  document.querySelectorAll('[data-filed]').forEach((b) => { b.onclick = async () => {
+    try { await api('POST', `/clients/${clientId}/payroll/runs/${b.dataset.filed}/agi-filed`); toast('Markerad som lämnad'); await viewPayroll(clientId); } catch (e) { fail(e); }
+  }; });
 }
 
 /* ---------- Bokslut ---------- */

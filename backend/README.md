@@ -23,7 +23,7 @@ npm start              # API på :3000, tolkning och utkorg var 2:a sekund
 ```
 
 ```bash
-npm test               # 205 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik, moms, avstämning, bokslut, årsredovisning, 3:12, skattekonto och API
+npm test               # 209 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik, moms, avstämning, bokslut, årsredovisning, 3:12, skattekonto, lön och API
 ```
 
 Testerna behöver databasen `bokforing_test` och rollerna `app_owner` (ägare) och `app_user` (appen). Se `test/helpers.ts`.
@@ -190,6 +190,15 @@ Skatteverket har inget öppet API för skattekontot. Därför klistrar man in tr
 - **Bokföring:** valda rader bokförs som en verifikation var i Fortnox, med markör så att ett nytt försök inte skapar dubbletter. Låsta perioder hoppas över. Rader kan också ignoreras.
 - **Härnäst:** moms för senast avslutade period, löneskatter och F-skatt, beräknat ur bokföringen. Räcker inte saldot visas vad som ska betalas in och när.
 - **Preliminärskatt mot bolagsskatt:** debiterad preliminärskatt i år mot bolagsskatten i bokslutsförslaget, uppräknad till helår.
+
+## Lön och arbetsgivardeklaration
+
+Sidan **Lön** har de anställda (företagsledaren på 7220, övriga på 7210), med månadslön och skatteavdrag: ett belopp ur Skatteverkets skattetabell som gäller vid just månadslönen, annars en procentsats. Personnumret kontrolleras och visas maskerat.
+
+- **Lönekörning:** varje månad föreslår Bok lönen. Beloppen kan ändras innan den bokförs som en verifikation på utbetalningsdagen: lön, 7510/2731 arbetsgivaravgifter, 2710 avdragen skatt och nettot från bankkontot. Raderna fryses när körningen startar. Ett nytt försök efter ett fel skapar ingen dubblett, och en misslyckad körning kan slängas bara om verifikationen inte finns i Fortnox.
+- **Arbetsgivaravgifter:** 31,42 %, endast ålderspensionsavgift 10,21 % för den som fyllt 66 vid årets ingång, ingen avgift för den som är född 1937 eller tidigare. Unga anställda får en varning om tillfälligt nedsatt avgift.
+- **Arbetsgivardeklaration:** för varje bokförd månad visas beloppen per person och ruta, vad som ska betalas till skattekontot och senaste dag (den 12:e månaden efter, den 17:e i januari och augusti). Deklarationen lämnas i Skatteverkets e-tjänst och markeras som lämnad här.
+- Semester, förmåner, sjuklön och tabellskatt räknad av Bok ingår inte.
 
 ## Lär av Fortnox
 

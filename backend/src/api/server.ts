@@ -24,6 +24,7 @@ import { postYearEnd, saveYearEndDraft, yearEndStatus } from '../services/yearen
 import { annualReport, saveAnnualDraft } from '../services/annual.js';
 import { ownerAdvice, saveOwnerInputs } from '../services/owner.js';
 import { bookTaxEntries, ignoreTaxEntry, importTaxAccount, taxAccountStatus } from '../services/taxaccount.js';
+import { discardPayroll, EmployeeInput, markAgiFiled, payrollState, PayrollInput, postPayroll, saveEmployee } from '../services/payroll.js';
 import type { DocumentStore } from '../storage/documents.js';
 import type { ExtractionWorker } from '../extraction/worker.js';
 
@@ -792,6 +793,38 @@ export function buildApp(deps: AppDeps) {
     const a = await forClient(req, reply);
     if (!a) return;
     await ignoreTaxEntry(db, a.u.name, a.clientId, (req.params as { entryId: string }).entryId);
+    return { ok: true };
+  });
+
+  // Lön och arbetsgivardeklaration.
+  app.get('/clients/:clientId/payroll', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    return payrollState(db, a.clientId);
+  });
+  app.post('/clients/:clientId/payroll/employees', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    return saveEmployee(db, a.u.name, a.clientId, EmployeeInput.parse(req.body));
+  });
+  app.post('/clients/:clientId/payroll/runs', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    const ledger = deps.ledgerFor(a.clientId);
+    const r = await postPayroll(db, ledger, a.u.name, a.clientId, PayrollInput.parse(req.body));
+    if (r.status === 'done') startLedgerSync(db, ledger, a.u.name, a.clientId).then((x) => x.done).catch(() => {});
+    return r;
+  });
+  app.delete('/clients/:clientId/payroll/runs/:runId', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    await discardPayroll(db, deps.ledgerFor(a.clientId), a.clientId, z.string().uuid().parse((req.params as { runId: string }).runId));
+    return { ok: true };
+  });
+  app.post('/clients/:clientId/payroll/runs/:runId/agi-filed', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    await markAgiFiled(db, a.u.name, a.clientId, z.string().uuid().parse((req.params as { runId: string }).runId));
     return { ok: true };
   });
 

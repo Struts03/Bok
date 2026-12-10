@@ -23,7 +23,7 @@ npm start              # API på :3000, tolkning och utkorg var 2:a sekund
 ```
 
 ```bash
-npm test               # 252 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik, moms, avstämning, bokslut, årsredovisning, 3:12, skattekonto, lön, Fortnox inkorg, kalender, K10, månadsstängning och API
+npm test               # 255 tester: inloggning, tolkning, OCR, e-post, domän, kvitton, kort, utfall, bank, ensamläge, kundapp, Fortnox-HTTP, hela flödet, historik, moms, avstämning, bokslut, årsredovisning, 3:12, skattekonto, lön, Fortnox inkorg, kalender, K10, månadsstängning och API
 ```
 
 Testerna behöver databasen `bokforing_test` och rollerna `app_owner` (ägare) och `app_user` (appen). Se `test/helpers.ts`.
@@ -48,7 +48,8 @@ Utan LLM-steget (`LLM_PROVIDER=anthropic`) går alla fakturor till granskning, e
 
 Servas av backend på `/` (`web/`, inget byggsteg). Den har:
 
-- **Att göra:** fakturor och underlag som behöver en människa, över alla klienter man har behörighet till. Läget de senaste 30 dagarna. <kbd>J</kbd>/<kbd>K</kbd> och <kbd>↵</kbd>.
+- **Att göra per bolag** (`#/k/:id/att-gora`, `GET /clients/:id/todo`): bankrader med Boks förslag och Godkänn, skrivningar, fakturor, underlag och månadens kontroller i en lista. Förslag utan regel eller matchning kommer från hur bolaget bokfört samma motpart tidigare (`src/domain/learn.ts`). **Månaden** (`#/k/:id/manader`, `GET /clients/:id/months`) visar varje månad i år som klar eller inte. Menyn visar bara Att göra, Månaden och Inställningar; övriga sidor ligger bakom *Alla sidor*.
+- **Att göra, alla bolag:** fakturor och underlag som behöver en människa, över alla klienter man har behörighet till. Läget de senaste 30 dagarna. <kbd>J</kbd>/<kbd>K</kbd> och <kbd>↵</kbd>.
 - **Faktura:** originalet bredvid de utlästa fälten. Peka på ett fält så markeras var det står i PDF:en. Varför fakturan hamnade här, konteringen, godkänn (<kbd>⌘↵</kbd>) med eget konto, avvisa, lägg upp leverantör, bekräfta nytt bankgiro, kör beslutet igen, bokningen och loggen.
 - **Klient:** släpp PDF:er för att ladda upp och tolka direkt, och lista över underlag.
 - **Leverantörer och regler:** skapa och ändra regler. En regel blir automatisk först när en kollega godkänt den; knappen är avstängd för den som föreslog.

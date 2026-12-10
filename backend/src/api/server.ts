@@ -29,6 +29,7 @@ import { ownerAdvice, saveOwnerInputs } from '../services/owner.js';
 import { bookTaxEntries, ignoreTaxEntry, importTaxAccount, taxAccountStatus } from '../services/taxaccount.js';
 import { monthOverview } from '../services/overview.js';
 import { closeDryRun } from '../services/closedryrun.js';
+import { monthsFor, todoFor } from '../services/todo.js';
 import { onboardingStatus, previewFacit, saveFacit } from '../services/onboarding.js';
 import { pendingWrites, releaseWrite, resolveWrite, writeCandidates } from '../services/writegate.js';
 import { defaultClosePeriod, monthCloseStatus } from '../services/monthclose.js';
@@ -744,6 +745,17 @@ export function buildApp(deps: AppDeps) {
     const a = await forClient(req, reply);
     if (!a) return;
     return { payments: await writeCandidates(db, deps.ledgerFor(a.clientId), a.clientId, (req.params as { intentId: string }).intentId) };
+  });
+  // Att göra för ett bolag, och månaderna i år.
+  app.get('/clients/:clientId/todo', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    return todoFor(db, a.clientId);
+  });
+  app.get('/clients/:clientId/months', async (req, reply) => {
+    const a = await forClient(req, reply);
+    if (!a) return;
+    return monthsFor(db, a.clientId);
   });
   // Kom igång: stegen till att Bok har allt, och balansräkningen per förra bokslutet som facit.
   app.get('/clients/:clientId/onboarding', async (req, reply) => {

@@ -153,6 +153,9 @@ async function route() {
     else if ((r = m(/^#\/k\/([\w-]+)\/skattekonto$/))) await viewTaxAccount(r[1]);
     else if ((r = m(/^#\/k\/([\w-]+)\/lon$/))) await viewPayroll(r[1]);
     else if ((r = m(/^#\/k\/([\w-]+)\/oversikt$/))) await viewOverview(r[1]);
+    else if ((r = m(/^#\/k\/([\w-]+)\/att-gora$/))) await viewTodo(r[1]);
+    else if ((r = m(/^#\/k\/([\w-]+)\/manader$/))) await viewMonths(r[1]);
+    else if (S.clients.length === 1 && !allPages()) await viewTodo(S.clients[0].id);
     else await viewQueue();
   } catch (e) {
     if (e.message === 'Inte inloggad') return;
@@ -170,16 +173,32 @@ function shell(content, active = location.hash) {
   const open = S.clients.reduce((n, c) => n + c.open_invoices + c.open_documents + (c.open_bank || 0), 0);
   const nl = (href, label, extra = '', on = active === href || active.startsWith(href + '/')) => h`<a class="nl ${on ? 'on' : ''}" href="${href}"><span>${label}</span>${extra}</a>`;
   const cur = S.clients.find((c) => active.startsWith(`#/k/${c.id}`));
+  const solo = S.clients.length === 1 ? S.clients[0] : null;
   $('#root').innerHTML = val(h`<div class="app">
     <nav class="side" aria-label="Huvudmeny">
       <div class="brand"><i></i><span>Bok</span></div>
-      ${nl('#/', 'Att göra', open ? h`<b>${open}</b>` : '')}
-      ${S.clients.length > 1 || !cur ? h`<div class="grp">Bolag</div>${S.clients.map((c) => nl(`#/k/${c.id}/oversikt`, c.name, c.open_invoices + c.open_documents ? h`<b>${c.open_invoices + c.open_documents}</b>` : '', c.id === cur?.id))}` : ''}
-      ${cur ? clientMenu(cur, nl, S.clients.length === 1) : ''}
+      ${S.clients.length > 1 || allPages() ? nl('#/', allPages() ? 'Att göra, alla bolag' : 'Att göra', open ? h`<b>${open}</b>` : '') : ''}
+      ${S.clients.length > 1 && (allPages() || !cur) ? h`<div class="grp">Bolag</div>${S.clients.map((c) => nl(`#/k/${c.id}/att-gora`, c.name, c.open_invoices + c.open_documents + (c.open_bank || 0) ? h`<b>${c.open_invoices + c.open_documents + (c.open_bank || 0)}</b>` : '', c.id === cur?.id))}` : ''}
+      ${solo || cur ? (allPages() ? clientMenu(solo || cur, nl, S.clients.length === 1) : simpleMenu(solo || cur, nl, active)) : ''}
+      <button class="back small" data-act="allpages" style="margin-top:10px">${allPages() ? 'Visa färre sidor' : 'Alla sidor'}</button>
       <div class="who"><span class="who-name">${S.me.name}<br></span><button class="back" data-act="logout">Logga ut</button></div>
     </nav>
     <main id="main" tabindex="-1">${content}</main></div>`);
+  $('[data-act=allpages]').onclick = () => { localStorage.setItem(SIMPLE_KEY, allPages() ? '0' : '1'); route(); };
   $('[data-act=logout]').onclick = async () => { await api('POST', '/auth/logout'); S.me = null; go('#/logga-in'); };
+}
+
+/** Det enkla läget: tre sidor. */
+function simpleMenu(c, nl, active) {
+  const k = (path) => `#/k/${c.id}/${path}`;
+  const n = c.open_invoices + c.open_documents + (c.open_bank || 0);
+  const todoOn = active === '#/' || active.startsWith(k('att-gora')) || /\/(f|u)\//.test(active);
+  const monthOn = active.startsWith(k('manader')) || active.startsWith(k('stangning'));
+  const setOn = active.startsWith(k('installningar')) || active.startsWith(k('kom-igang'));
+  return h`<div class="cmenu"><div class="cname">${c.name}</div>
+    ${nl(k('att-gora'), 'Att göra', n ? h`<b>${n}</b>` : '', todoOn)}
+    ${nl(k('manader'), 'Månaden', '', monthOn)}
+    ${nl(k('installningar'), 'Inställningar', '', setOn)}</div>`;
 }
 
 /** Menyn för ett bolag, grupperad efter när arbetet görs. */
@@ -330,6 +349,163 @@ function closeSummary(cs) {
   })}`;
 }
 const findingHref = (clientId, period, f) => f.view === 'avstamning' || f.view === 'moms' ? `#/k/${clientId}/stangning/${period}#${encodeURIComponent(f.key)}` : `#/k/${clientId}/${f.view}`;
+
+/* ---------- Enkla läget: Att göra, Månaden, Inställningar ---------- */
+const SIMPLE_KEY = 'bok.allPages';
+const allPages = () => localStorage.getItem(SIMPLE_KEY) === '1';
+const STATEMENT_EXT = /\.(csv|txt|xml|xls|xlsx)$/i;
+
+/** Att göra för ett bolag: en lista, en sak i taget, med Boks förslag och en knapp. */
+async function viewTodo(clientId) {
+  const c = client(clientId);
+  if (!c) throw new Error('Klienten finns inte eller du saknar behörighet');
+  const t = await api('GET', `/clients/${clientId}/todo`);
+  const reload = () => viewTodo(clientId).catch(fail);
+  const amt = (o) => h`<span class="num nw ${o < 0 ? '' : 'pos'}">${money(o)}</span>`;
+  const why = (p) => p ? h`<div class="small mut">${p.why}</div>` : '';
+  const bankRow = (b) => h`<li class="trow" id="b-${b.id}">
+    <div class="tmain"><div class="tline"><b>${b.text}</b>${amt(b.amountOre)}</div>
+      <div class="small mut">${b.date}${b.card ? ` · ${b.card}` : ''}${b.status === 'awaiting_customer' ? ' · väntar på kvitto' : ''}</div>
+      ${b.proposal ? h`<div class="tprop ${b.proposal.sure ? 'sure' : ''}"><span>${b.proposal.label}</span>${why(b.proposal)}</div>`
+        : h`<div class="tprop none"><span>${b.receiptMissing ? 'Bok vet inte vad det här är. Ladda upp kvittot eller välj konto.' : 'Bok vet inte vad det här är. Välj konto eller koppla till en faktura.'}</span></div>`}
+      ${b.answer ? h`<div class="small">Svar: ${b.answer}</div>` : ''}</div>
+    <div class="tact">
+      ${b.proposal ? h`<button class="btn pri" data-b="ok" data-id="${b.id}">Godkänn</button>` : ''}
+      ${b.receiptMissing ? h`<button class="btn ${b.proposal ? '' : 'pri'}" data-b="receipt" data-id="${b.id}">Ladda upp kvitto</button>` : ''}
+      <button class="btn" data-b="book" data-id="${b.id}">${b.proposal ? 'Ändra' : 'Välj konto'}</button>
+      <button class="btn" data-b="match" data-id="${b.id}">Koppla</button>
+      <button class="btn ghost" data-b="ignore" data-id="${b.id}">Bokförs inte</button>
+    </div></li>`;
+  const invRow = (i) => h`<li class="trow"><div class="tmain"><div class="tline"><b>${i.title}</b>${amt(-i.amountOre)}</div>
+      <div class="small mut">${i.date}${i.reasons.length ? ` · ${i.reasons.slice(0, 2).map((r) => REASON[r] || r).join(', ')}` : ''}</div>
+      ${i.proposal ? h`<div class="tprop"><span>${i.proposal}</span></div>` : ''}</div>
+    <div class="tact">${i.proposalId && !i.blocked && i.status === 'awaiting_review' ? h`<button class="btn pri" data-i="ok" data-id="${i.id}">Godkänn</button>` : ''}
+      <a class="btn" href="#/k/${clientId}/f/${i.id}">${i.blocked ? 'Se varför' : 'Öppna'}</a></div></li>`;
+  const docRow = (d) => h`<li class="trow"><div class="tmain"><div class="tline"><b>${d.title}</b></div>
+      <div class="small mut">${d.date}${d.note ? ` · ${d.note}` : ''}</div></div>
+    <div class="tact"><a class="btn pri" href="#/k/${clientId}/u/${d.id}">Öppna</a></div></li>`;
+  const checkRow = (k) => h`<li class="trow"><div class="tmain"><div class="tline"><b>${k.title}</b>${k.amountOre != null ? h`<span class="num nw">${money(k.amountOre)}</span>` : ''}</div>
+      ${k.action ? h`<div class="small mut">${k.action}</div>` : ''}</div>
+    <div class="tact"><span class="chip ${k.level === 'block' ? 'block' : 'review'}">${k.level === 'block' ? 'Stoppar stängningen' : 'Behöver förklaring'}</span>
+      <a class="btn" href="#/k/${clientId}/stangning/${k.period}#${encodeURIComponent(k.key)}">Visa underlag</a></div></li>`;
+  const sect = (title, sub, rows) => rows.length ? h`<div class="sect"><h2>${title}</h2><span class="small mut">${sub}</span></div><div class="card"><ul class="tlist">${rows}</ul></div>` : '';
+  const sure = t.bank.filter((b) => b.proposal?.sure);
+
+  shell(h`<div class="fadein">
+    <div class="top"><div><h1>Att göra</h1><div class="sub">${t.count ? plural(t.count, 'sak väntar på dig', 'saker väntar på dig') : 'Inget väntar på dig'} · ${t.periodLabel} ${t.ready ? 'är redo för stängning' : 'är inte klar än'}</div></div>
+      <div class="tools"><a class="btn" href="#/k/${clientId}/manader">Månaden →</a></div></div>
+    <label class="drop small" id="tdrop"><input type="file" id="tfile" multiple hidden>
+      <b>Dra in kontoutdrag, kvitton och fakturor här</b><span class="mut">eller klicka för att välja filer. Kontoutdrag som CSV eller camt, underlag som PDF eller bild.</span></label>
+    ${t.writes.length ? writesSection(t.writes) : ''}
+    ${sure.length > 1 ? h`<div class="card stack3" style="flex-direction:row;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap"><span><b>${plural(sure.length, 'bankrad', 'bankrader')}</b> <span class="mut">där Bok är säker</span></span><button class="btn pri" id="okall">Godkänn alla ${sure.length}</button></div>` : ''}
+    ${sect('Banken', 'Godkänn Boks förslag eller välj själv', t.bank.map(bankRow))}
+    ${sect('Kvitton och fakturor', 'Tolkade, väntar på ditt godkännande', t.invoices.map(invRow))}
+    ${sect('Underlag Bok inte kunde läsa', 'Öppna och fyll i det som saknas', t.documents.map(docRow))}
+    ${sect(`Kontroller för ${t.periodLabel}`, 'Det här stoppar månaden', t.checks.map(checkRow))}
+    ${t.count ? '' : h`<div class="card empty">${t.ready ? `Allt är klart. ${t.periodLabel} är redo för stängning.` : 'Inget att göra just nu.'}</div>`}
+  </div>`, `#/k/${clientId}/att-gora`);
+
+  bindWrites(t.writes, reload);
+  const byId = new Map(t.bank.map((b) => [b.id, b]));
+  const decide = async (b, body, msg) => {
+    await api('POST', `/clients/${clientId}/bank/${b.id}/decide`, { expectedVersion: b.version, ...body });
+    if (msg) toast(msg);
+  };
+  const proposalBody = (p) => p.action === 'book' ? { action: 'book', account: p.account, vatRate: p.vatRate }
+    : p.action === 'match' ? { action: 'match', invoiceId: p.invoiceId }
+    : p.action === 'ledger_payment' ? { action: 'ledger_payment', givenNumber: p.givenNumber }
+    : { action: 'customer_payment', invoiceNumber: p.invoiceNumber };
+  const busy = (fn) => async (e) => { const btn = e.currentTarget; btn.disabled = true; try { await fn(btn); await refreshMe(); reload(); } catch (err) { btn.disabled = false; fail(err); } };
+
+  document.querySelectorAll('[data-b=ok]').forEach((el) => (el.onclick = busy(async () => {
+    const b = byId.get(el.dataset.id); await decide(b, proposalBody(b.proposal), 'Godkänd.');
+  })));
+  if ($('#okall')) $('#okall').onclick = busy(async () => {
+    for (const b of sure) await decide(b, proposalBody(b.proposal));
+    toast(`${plural(sure.length, 'rad godkänd', 'rader godkända')}.`);
+  });
+  document.querySelectorAll('[data-b=book]').forEach((el) => (el.onclick = async () => {
+    const b = byId.get(el.dataset.id), out = b.amountOre < 0, p = b.proposal?.action === 'book' ? b.proposal : null;
+    const r = await ask({ title: `Bokför ${money(b.amountOre)}`, text: `${b.date} · ${b.text}`, ok: 'Bokför', fields: [
+      { name: 'account', label: out ? 'Konto' : 'Motkonto', value: p ? String(p.account) : '', required: true, inputmode: 'numeric' },
+      ...(out ? [{ name: 'vatRate', label: 'Moms i beloppet', value: String(p?.vatRate ?? 0), options: VAT_OPTS }] : [])] });
+    if (!r) return;
+    try { await decide(b, { action: 'book', account: Number(r.account), vatRate: Number(r.vatRate ?? 0) }, 'Bokförs.'); await refreshMe(); reload(); } catch (e) { fail(e); }
+  }));
+  document.querySelectorAll('[data-b=ignore]').forEach((el) => (el.onclick = async () => {
+    const b = byId.get(el.dataset.id);
+    const r = await ask({ title: 'Bokförs inte', text: `${b.date} · ${b.text} · ${money(b.amountOre)}. Till exempel en överföring mellan egna konton. Raden sparas med din förklaring.`, ok: 'Spara',
+      fields: [{ name: 'note', label: 'Varför', required: true, textarea: true }] });
+    if (!r) return;
+    try { await decide(b, { action: 'ignore', note: r.note }, 'Sparad.'); await refreshMe(); reload(); } catch (e) { fail(e); }
+  }));
+  document.querySelectorAll('[data-b=match]').forEach((el) => (el.onclick = async () => {
+    const b = byId.get(el.dataset.id);
+    try {
+      const cands = await api('GET', `/clients/${clientId}/bank/${b.id}/candidates`);
+      if (!cands.length) { toast(b.amountOre > 0 ? 'Ingen obetald kundfaktura passar.' : 'Inget kvitto, ingen faktura i Bok och ingen obetald leverantörsfaktura i Fortnox passar.'); return; }
+      const label = (x) => x.kind === 'ledger_invoice' ? `Faktura i Fortnox ${x.invoice_no} · ${x.supplier_name} · ${money(x.total_ore)} kvar`
+        : `${KIND[x.kind] || 'Faktura'} ${x.kind === 'receipt' ? '' : x.invoice_no + ' '}· ${x.supplier_name} · ${x.invoice_date}`;
+      const r = await ask({ title: `Koppla ${money(b.amountOre)}`, text: `${b.date} · ${b.text}`, ok: 'Koppla',
+        fields: [{ name: 'id', label: b.amountOre > 0 ? 'Obetald kundfaktura' : 'Underlag eller faktura', value: cands[0].id, options: cands.map((x) => [x.id, label(x)]) }] });
+      if (!r) return;
+      const body = b.amountOre > 0 ? { action: 'customer_payment', invoiceNumber: r.id }
+        : r.id.startsWith('fx:') ? { action: 'ledger_payment', givenNumber: r.id.slice(3) } : { action: 'match', invoiceId: r.id };
+      await decide(b, body, 'Kopplad.'); await refreshMe(); reload();
+    } catch (e) { fail(e); }
+  }));
+  document.querySelectorAll('[data-b=receipt]').forEach((el) => (el.onclick = () => {
+    const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*,application/pdf';
+    inp.onchange = async () => { if (inp.files[0]) await uploadFiles(clientId, [inp.files[0]], reload); };
+    inp.click();
+  }));
+  document.querySelectorAll('[data-i=ok]').forEach((el) => (el.onclick = busy(async () => {
+    const i = t.invoices.find((x) => x.id === el.dataset.id);
+    await api('POST', `/clients/${clientId}/proposals/${i.proposalId}/approve`, { expectedVersion: i.version });
+    toast('Godkänd. Bok bokför den i Fortnox.');
+  })));
+
+  const drop = $('#tdrop');
+  $('#tfile').onchange = (e) => uploadFiles(clientId, [...e.target.files], reload);
+  drop.ondragover = (e) => { e.preventDefault(); drop.classList.add('over'); };
+  drop.ondragleave = () => drop.classList.remove('over');
+  drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove('over'); uploadFiles(clientId, [...e.dataTransfer.files], reload); };
+}
+
+/** Kontoutdrag går till banken, allt annat blir underlag som tolkas direkt. */
+async function uploadFiles(clientId, files, done) {
+  const said = [];
+  for (const f of files) {
+    try {
+      const b64 = await readB64(f);
+      if (STATEMENT_EXT.test(f.name)) {
+        const r = await api('POST', `/clients/${clientId}/bank/import`, { filename: f.name, contentBase64: b64 });
+        said.push(`${f.name}: ${plural(r.added, 'ny bankrad', 'nya bankrader')}${r.duplicates ? `, ${r.duplicates} fanns redan` : ''}`);
+      } else {
+        await api('POST', `/clients/${clientId}/documents?extract=now`, { filename: f.name, mime: mimeOf(f), channel: 'upload', contentBase64: b64 });
+        said.push(`${f.name}: inläst`);
+      }
+    } catch (e) { said.push(`${f.name}: ${e.message}`); }
+  }
+  if (said.length) toast(said.join(' · '));
+  await refreshMe();
+  done();
+}
+
+/** Månaderna i år: grön när den är klar, annars vad som stoppar. */
+async function viewMonths(clientId) {
+  const c = client(clientId);
+  if (!c) throw new Error('Klienten finns inte eller du saknar behörighet');
+  const { months } = await api('GET', `/clients/${clientId}/months`);
+  shell(h`<div class="fadein">
+    <div class="top"><div><h1>Månaden</h1><div class="sub">${c.name} · ${months.filter((m) => m.ready).length} av ${months.length} månader redo för stängning</div></div></div>
+    <div class="card"><ul class="tlist">${months.map((m) => h`<li class="trow click" data-href="#/k/${clientId}/stangning/${m.period}">
+      <div class="tmain"><div class="tline"><b>${m.label}${m.current ? ' (pågår)' : ''}</b></div>
+        <div class="small mut">${m.ready ? 'Alla kontroller har gått igenom.' : [m.blocking ? plural(m.blocking, 'sak stoppar', 'saker stoppar') : '', m.toExplain ? plural(m.toExplain, 'behöver förklaring', 'behöver förklaringar') : ''].filter(Boolean).join(', ')}${m.top.length ? `: ${m.top.join(' · ')}` : ''}</div></div>
+      <div class="tact">${m.ready ? h`<span class="st ok"><i></i>Klar</span>` : m.blocking ? h`<span class="st block"><i></i>Inte klar</span>` : h`<span class="st review"><i></i>Förklara</span>`}</div></li>`)}</ul></div>
+  </div>`, `#/k/${clientId}/manader`);
+  document.querySelectorAll('li[data-href]').forEach((li) => (li.onclick = () => go(li.dataset.href)));
+}
 
 /* ---------- Månadsstängning ---------- */
 const EVK = { voucher: 'Verifikation', bank: 'Bankrad', invoice: 'Underlag', document: 'Underlag', intent: 'Bokning', account: 'Saldo', balance: 'Kontoutdrag', sync: 'Hämtning' };
@@ -1099,11 +1275,13 @@ async function viewBank(clientId, filter = S.bankFilter || 'open', source = S.ba
 async function viewSettings(clientId) {
   const c = client(clientId);
   if (!c) throw new Error('Klienten finns inte eller du saknar behörighet');
-  const [st, mail, cs] = await Promise.all([api('GET', `/clients/${clientId}/settings`), api('GET', `/clients/${clientId}/inbox`), api('GET', `/clients/${clientId}/cards`)]);
+  const [st, mail, cs, ob] = await Promise.all([api('GET', `/clients/${clientId}/settings`), api('GET', `/clients/${clientId}/inbox`), api('GET', `/clients/${clientId}/cards`), api('GET', `/clients/${clientId}/onboarding`).catch(() => null)]);
+  const obNext = ob?.steps.find((x) => x.status !== 'done');
   const KINDC = { debit: 'Bankkort', credit: 'Kreditkort' };
   const num = (name, label, v, hint) => h`<label class="f">${label}<input class="in" name="${name}" value="${v}" inputmode="numeric" required>${hint ? h`<span class="small mut">${hint}</span>` : ''}</label>`;
   shell(h`<div class="fadein">
     <div class="top"><div><h1>Inställningar</h1><div class="sub">${c.name} · Varje ändring sparas i loggen med värdet före och efter</div></div></div>
+    ${ob ? h`<a class="card krow" style="max-width:640px;margin-bottom:14px;padding:14px 16px" href="#/k/${clientId}/kom-igang"><span class="kt"><b>Kom igång · ${ob.done} av ${ob.steps.length} klara</b><div class="small mut">${obNext ? `Nästa: ${obNext.title}` : 'Bok har allt den behöver.'}</div></span><span class="kr">${obNext ? h`<span class="st review"><i></i>Fortsätt →</span>` : h`<span class="st ok"><i></i>Klart</span>`}</span></a>` : ''}
     <form id="sf" class="stack3" style="max-width:640px">
       <div class="card stack3"><h2 style="margin:0">Kvitton</h2>
         <p class="small mut" style="margin:0">Ett kvitto bokförs som en verifikation: kostnad och ingående moms mot kontot det betalades från.</p>

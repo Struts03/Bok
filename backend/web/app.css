@@ -294,3 +294,20 @@ tr.tot td{font-weight:600;border-top:1px solid var(--ln)}
 .ovdue{text-align:right;font-variant-numeric:tabular-nums}
 .ovdue.late{color:var(--red)}
 @media (max-width:760px){.ovrow{grid-template-columns:24px 1fr}.ovarea,.ovdue{grid-column:2;text-align:left}}
+/* Att göra: en rad per sak, förslaget och knapparna */
+.tlist{list-style:none;margin:0;padding:0}
+.trow{display:flex;gap:14px;align-items:center;justify-content:space-between;padding:14px 4px;border-bottom:1px solid var(--ln)}
+.trow:last-child{border-bottom:0}
+.trow.click{cursor:pointer}.trow.click:hover{background:var(--sf2)}
+.tmain{min-width:0;flex:1;display:grid;gap:3px}
+.tline{display:flex;justify-content:space-between;gap:12px;align-items:baseline}
+.tline b{font-weight:500;overflow:hidden;text-overflow:ellipsis}
+.tline .num{font-variant-numeric:tabular-nums}
+.tprop{font-size:14px;margin-top:3px;padding-left:9px;border-left:2px solid var(--ln)}
+.tprop.sure{border-left-color:var(--grn)}
+.tprop.none{color:var(--amb);border-left-color:var(--amb)}
+.tact{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;flex:none;max-width:52%}
+#tdrop{padding:18px 16px;margin-bottom:4px}
+@media (max-width:760px){.trow{flex-direction:column;align-items:stretch}.tact{max-width:none;justify-content:flex-start}}
+a.btn{text-decoration:none;color:inherit}a.btn.pri{color:var(--bg)}
+@media (max-width:760px){[data-act=allpages]{white-space:nowrap;margin-top:0}}

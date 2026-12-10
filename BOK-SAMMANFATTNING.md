@@ -70,17 +70,13 @@ Systemet var först tänkt för en redovisningsbyrå med flera klienter, och det
 
 ## 4. Gränssnittet
 
-Menyn är grupperad efter när arbetet görs:
+Menyn har tre sidor per bolag:
 
-- **Att göra** – stängningen av senast avslutade månad (det som stoppar och det som behöver förklaras), fakturor och underlag att granska och bankrader att avgöra, över alla bolag. Moms, lön, skattekonto och bokslut syns ännu bara under Översikt.
-- **Översikt** – det som ska göras för bolaget, sena saker först, med sista dag. Räknas om varje gång och gäller "i dag", inte en viss månad.
-- **Kom igång** – stegen till att Bok har allt, och balansräkningen per förra bokslutet som facit.
-- **Månadsstängning** – om en månad är redo för stängning, med underlag för varje kontroll.
-- **Löpande:** Underlag, Bank, Kundfakturor, Lön
-- **Skatt och moms:** Moms, Skattekonto
-- **Året:** Avstämning, Bokslut, Årsredovisning
-- **Du som ägare:** Lön eller utdelning, K10
-- **Inställningar:** Bolaget, Leverantörer och regler, Kundens användare, Hur bra Bok gissar
+- **Att göra** – en lista, en sak i taget. Bankrader med Boks förslag (från bankregler, matchning mot fakturor och reskontror, eller hur bolaget brukar bokföra samma motpart enligt historiken i Fortnox) och knapparna Godkänn, Ändra, Koppla, Ladda upp kvitto och Bokförs inte. Är Bok säker på flera bankrader kan de godkännas på en gång. Därefter skrivningar till Fortnox att godkänna, kvitton och fakturor att godkänna, underlag som inte gick att läsa och kontrollerna som stoppar den senast avslutade månaden. Kontoutdrag (CSV, camt) och underlag (PDF, bild) dras in överst på sidan. Är listan tom är man klar.
+- **Månaden** – en rad per månad i år, grön när den är redo för stängning, annars vad som stoppar. Klick leder till månadsstängningen med underlag för varje kontroll.
+- **Inställningar** – stegen från Kom igång överst, sedan bolagets inställningar.
+
+Övriga sidor (Översikt, Bank, Underlag, Moms, Skattekonto, Avstämning, Bokslut, Årsredovisning, Lön, Lön eller utdelning, K10, Leverantörer och regler, Kundens användare, Hur bra Bok gissar) finns kvar bakom **Alla sidor** längst ner i menyn. Valet sparas i webbläsaren. En användare med ett enda bolag hamnar direkt på bolagets Att göra.
 
 Det finns också en **kundapp** för mobilen, där kunden fotar kvitton, laddar upp filer och svarar på frågor. Kunden ser aldrig kontering eller regler.
 
